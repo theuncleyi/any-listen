@@ -2,6 +2,7 @@
   import Image from '@/components/base/Image.svelte'
   import SvgIcon from '@/components/base/SvgIcon.svelte'
   import MusicHeartBtn from '@/components/common/MusicHeartBtn.svelte'
+  import VolumeBtn from '@/components/common/VolumeBtn.svelte'
   import Menu, { type MenuList, type Position } from '@/components/base/Menu.svelte'
   import { showNotify } from '@/components/apis/notify'
   import { lyricLines } from '@/modules/lyric/reactive.svelte'
@@ -222,6 +223,10 @@
             <span class="icon"><SvgIcon name="skip-next" /></span>
             <span class="label">{$t('radio__next')}</span>
           </button>
+          <div class="act-btn volume-btn">
+            <VolumeBtn />
+            <span class="label">{$t('radio__volume')}</span>
+          </div>
         </div>
         <p class="hint">
           {radioState.mode === 'personal' ? $t('radio__hint_personal') : $t('radio__hint_random')}
@@ -489,6 +494,9 @@
       opacity: 0.65;
     }
   }
+  .volume-btn {
+    display: none;
+  }
   .play-btn .icon {
     font-size: 44px;
   }
@@ -704,8 +712,22 @@
       }
     }
     .actions {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
       width: min(100%, 420px);
       margin-top: 20px;
+    }
+    .volume-btn {
+      display: flex;
+      :global(.container) {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 50px;
+        cursor: pointer;
+      }
+      :global(.icon) {
+        width: 26px;
+      }
     }
     .act-btn {
       .icon {
