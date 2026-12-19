@@ -12,6 +12,8 @@ interface WindowInfo {
   isMaximized: boolean
 }
 const DEFAULT_OFFSET = 8
+const MOBILE_MEDIA = '(max-width: 900px)'
+const isMobileLayout = () => window.matchMedia(MOBILE_MEDIA).matches
 const getWindowInfo = (): WindowInfo => {
   let info = getItem(LOCAL_STORE_KEYS.windowInfo)
   if (info) {
@@ -41,22 +43,13 @@ const resetWindow = () => {
   document.body.style.removeProperty('top')
 }
 export const initWindowInfo = () => {
-  const info = getWindowInfo()
-  if (info.isMaximized) {
-    setFullScreen(true)
-    setRootOffset(0, 0)
-    resetWindow()
-    return
-  }
-  setFullScreen(false)
-  setRootOffset(info.offsetX, info.offsetY)
-  document.body.style.position = 'absolute'
-  document.body.style.width = '1020px'
-  document.body.style.height = '670px'
-  document.body.style.left = `${info.offsetX}px`
-  document.body.style.top = `${info.offsetY}px`
+  setFullScreen(true)
+  setRootOffset(0, 0)
+  resetWindow()
 }
 export const setMaximized = (maximized: boolean) => {
+  if (import.meta.env.VITE_IS_WEB) return
+  if (isMobileLayout()) return
   if (appState.isFullscreen == maximized) return
   setFullScreen(maximized)
   const info = getWindowInfo()
@@ -84,6 +77,7 @@ export const handleRelease = () => {
 }
 
 export const handleConfigChange = (keys: Array<keyof AnyListen.AppSetting>, setting: Partial<AnyListen.AppSetting>) => {
+  if (isMobileLayout()) return
   if (keys.includes('common.windowSizeId')) {
     if (appState.isFullscreen) return
     const targetSize = windowSizeList.find((w) => w.id == setting['common.windowSizeId'])
@@ -148,7 +142,7 @@ export const windowDarg = (dom: HTMLElement) => {
   }
 
   const handleDown = (clientX: number, clientY: number) => {
-    if (appState.isFullscreen) return
+    if (appState.isFullscreen || isMobileLayout()) return
     handleMouseUp()
     msEvent.msDownX = clientX
     msEvent.msDownY = clientY

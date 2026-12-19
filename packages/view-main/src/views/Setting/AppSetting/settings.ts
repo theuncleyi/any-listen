@@ -104,37 +104,30 @@ export const settings: SettingListSection[] = [
           }
         },
       },
-      {
-        field: 'common.windowSizeId',
-        name: 'settings__basic_window_size',
-        type: 'radio',
-        enum: (import.meta.env.VITE_IS_WEB ? windowSizeList.slice(0, 4) : windowSizeList).map((w) => ({
-          value: w.id,
-          name: `settings__basic_window_size_${w.name}` as keyof Message,
-        })),
-        enumUpdated: (updated) => {
-          const handleUpdate = (isFullScreen: boolean) => {
-            updated(
-              (import.meta.env.VITE_IS_WEB ? windowSizeList.slice(0, 4) : windowSizeList).map((w) => ({
-                value: w.id,
-                disabled: isFullScreen,
-                name: `settings__basic_window_size_${w.name}` as keyof Message,
-              }))
-            )
-          }
-          if (appState.isFullscreen) handleUpdate(true)
-          return appEvent.on('fullscreen', handleUpdate)
-        },
-        onChnaged: import.meta.env.VITE_IS_WEB
-          ? () => {
-              if (window.os === 'mac') {
-                showNotify(i18n.t('settings__basic_window_size_tip_mac'))
-              } else {
-                showNotify(i18n.t('settings__basic_window_size_tip'))
+      import.meta.env.VITE_IS_DESKTOP
+        ? {
+            field: 'common.windowSizeId',
+            name: 'settings__basic_window_size',
+            type: 'radio',
+            enum: windowSizeList.map((w) => ({
+              value: w.id,
+              name: `settings__basic_window_size_${w.name}` as keyof Message,
+            })),
+            enumUpdated: (updated) => {
+              const handleUpdate = (isFullScreen: boolean) => {
+                updated(
+                  windowSizeList.map((w) => ({
+                    value: w.id,
+                    disabled: isFullScreen,
+                    name: `settings__basic_window_size_${w.name}` as keyof Message,
+                  }))
+                )
               }
-            }
-          : undefined,
-      },
+              if (appState.isFullscreen) handleUpdate(true)
+              return appEvent.on('fullscreen', handleUpdate)
+            },
+          }
+        : null,
       {
         name: 'settings.basic.font',
         type: 'component',
@@ -324,6 +317,16 @@ export const settings: SettingListSection[] = [
           { value: 'top', name: 'settings.list.add_music_location_type_top' },
           { value: 'bottom', name: 'settings.list.add_music_location_type_bottom' },
         ] satisfies Array<{ value: AnyListen.AppSetting['list.addMusicLocationType']; name: keyof Message }>,
+      },
+    ],
+  },
+  {
+    id: 'download',
+    name: 'settings.download',
+    list: [
+      {
+        type: 'component',
+        component: async () => import('./Download.svelte'),
       },
     ],
   },

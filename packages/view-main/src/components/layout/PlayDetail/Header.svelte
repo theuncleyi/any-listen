@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { setMaximized, windowDarg } from '@/shared/browser/widnow.svelte'
+  import { windowDarg } from '@/shared/browser/widnow.svelte'
   import { t } from '@/plugins/i18n'
   import { setShowPlayDetail } from '@/modules/playDetail/store/action'
   import { onMount } from 'svelte'
@@ -61,21 +61,6 @@
           </svg>
         </button>
       {/if}
-    {/if}
-    {#if import.meta.env.VITE_IS_WEB}
-      <button
-        type="button"
-        class="fullscreen"
-        data-click-hide
-        aria-label={fullscreenState.isFullscreen ? $t('maximized_exit') : $t('maximized')}
-        onclick={() => {
-          setMaximized(!fullscreenState.isFullscreen)
-        }}
-      >
-        <svg version="1.1" height="60%" viewBox="0 0 24 24">
-          <use xlink:href={fullscreenState.isFullscreen ? '#icon-window-restore' : '#icon-window-maximize'} />
-        </svg>
-      </button>
     {/if}
     <button
       type="button"
