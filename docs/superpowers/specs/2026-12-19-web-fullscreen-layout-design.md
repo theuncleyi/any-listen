@@ -14,8 +14,8 @@ any-listen web-server 在桌面浏览器（视口宽 > 900px）下，会模拟 E
 1. `packages/view-main/src/shared/browser/widnow.svelte.ts`
    - `initWindowInfo()`：web 端直接 `setFullScreen(true)`、`setRootOffset(0, 0)`、`resetWindow()`，不再读 `windowInfo`、不再给 body 设 1020×670 / left / top。
    - `setMaximized()`：web 端直接 return（不提供还原成假窗口的路径）。
-2. `packages/view-main/src/components/layout/Header/ControlBtnsWeb.svelte`
-   - 移除最大化/还原按钮（`setMaximized` 调用与对应 svg），保留登出按钮。
+2. `packages/view-main/src/components/layout/Header/ControlBtnsWeb.svelte` 与 `packages/view-main/src/components/layout/PlayDetail/Header.svelte`
+   - 移除 web 端最大化/还原按钮（`setMaximized` 调用与对应 svg），保留登出按钮。
 3. `packages/view-main/src/views/Setting/AppSetting/settings.ts`
    - web 端不再显示 `common.windowSizeId`（窗口大小）设置项。
 4. RadioFab 不改代码：全屏后 `fixed` + 视口 clamp 自然生效，保留拖拽与位置记忆。
