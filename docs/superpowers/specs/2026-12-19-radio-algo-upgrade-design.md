@@ -48,11 +48,10 @@
   - 维护 `recentSingerSets: Array<Set<normSinger>>`（最近 `SINGER_WINDOW = 4` 首的歌手集合）；
   - 每步在未选歌中做加权随机抽取：跳过与最近窗口有任意歌手交集（normalizeTag 拆分比较）的歌；若全部冲突则放开约束抽；
   - 复杂度 O(n²) 可接受（候选 ~100-300）。
-- 探索位：批次组装后 `injectExploration(queue, data, usedKeys)`：
-  - 数量 `Math.max(1, Math.round(queue.length * 0.1))`（队列 < 5 时不做）；
-  - 候选池：① 随机热榜词搜到的 1-2 首在线歌（`getRandomHotKeywords` + `searchOnlineSongs`，过滤去重后可用）；② 否则（或不足）从本地 `songs` 里取打分最低的 1/3 池中随机；
-  - 插入位置随机且非 0；这些歌 reasons 记为 `explore`；
-  - 探索歌仍受 exclusions/ban/rare 规则约束；`buildRadioQueue` 与 `replenishRadioQueue` 都调用同一注入函数（各自批次 10%）。
+- 探索位：队列开始播放后异步 `void appendExplorationSongs(...)`（不阻塞起播）：
+  - 数量 `Math.max(1, Math.round(batchSize * 0.1))`（批次 < 5 时不做）；
+  - 用 1 个随机热榜词（`getRandomHotKeywords`）`searchOnlineSongs` 搜一批候选，经 exclusions/ban + 与当前队列去重后取前 1-2 首，`addPlayListMusic` **追加到队尾**（append 位置，保证 playInfo.index 稳定）；若 listId 已变则丢弃；
+  - 这些歌 reasons 记为 `explore`；`playRadioQueue` 与 `replenishRadioQueue` 都调用（各自批次 10%）。
 
 ## 5. 推荐理由
 
