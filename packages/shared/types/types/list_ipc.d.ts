@@ -111,6 +111,50 @@ declare namespace AnyListen {
       | IPCAction<'list_music_clear', ListActionMusicClear>
 
     type ListData = List.ListDataFull
+    type MusicImageKind = 'artist' | 'album' | 'song'
+    interface MusicSearchImage {
+      url: string
+      thumbUrl: string
+      width: number
+      height: number
+      source: 'itunes' | 'deezer' | 'netease' | 'bing'
+      title: string
+    }
+    interface PlayStatisticsSong {
+      name: string
+      singer: string
+      count: number
+      time: number
+    }
+    interface PlayStatisticsSinger {
+      name: string
+      count: number
+      time: number
+    }
+    interface PlayStatistics {
+      totalCount: number
+      totalTime: number
+      songs: PlayStatisticsSong[]
+      singers: PlayStatisticsSinger[]
+      recentSongs: PlayStatisticsSong[]
+      hours: number[]
+    }
+
+    interface RadioSoftSignals {
+      version: string[]
+      singer: string[]
+      song: string[]
+    }
+    interface RadioSoftSignalUpdate {
+      op: 'add' | 'remove'
+      kind: 'version' | 'singer' | 'song'
+      keys: string[]
+    }
+    interface DownloadedSong {
+      name: string
+      singer: string
+    }
+
     type SyncMode =
       | 'merge_local_remote'
       | 'merge_remote_local'
@@ -138,6 +182,19 @@ declare namespace AnyListen {
       syncUserList: (id: string) => Promise<void>
       parseMusicMetadata: (listId: string, musicInfo: Music.MusicInfo) => Promise<Music.MusicInfo | null>
       sortListMusics: (listId: string, list: Music.MusicInfo[], type: List.SortFileType) => Promise<string[]>
+      createFolderTreeList: (rootPath: string, rootName: string) => Promise<string>
+      updateMusicTag: (filePath: string, name: string, singer: string) => Promise<boolean>
+      searchMusicImages: (query: string, kind: MusicImageKind) => Promise<MusicSearchImage[]>
+      getArtistImages: () => Promise<Record<string, string>>
+      setArtistImage: (name: string, imageUrl: string) => Promise<string>
+      setMusicCover: (filePath: string, imageUrl: string) => Promise<string | null>
+      getMusicRatings: () => Promise<Record<string, number>>
+      setMusicRating: (musicId: string, rating: number) => Promise<void>
+      getPlayStatistics: () => PlayStatistics
+      getRadioSoftSignals: () => RadioSoftSignals
+      updateRadioSoftSignal: (action: RadioSoftSignalUpdate) => void
+      /** 获取下载列表内的歌曲（仅歌名/歌手，跨端共享，用于电台过滤） */
+      getDownloadedSongs: () => DownloadedSong[]
     }>
     type ServerIPCActions<Socket = undefined> = IPC.WarpIPCHandlerActions<Socket, ServerActions>
 

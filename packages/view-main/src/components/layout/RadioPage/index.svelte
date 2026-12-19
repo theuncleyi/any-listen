@@ -15,6 +15,7 @@
     dislikeRadioMusic,
     exitRadio,
     setRadioMode,
+    startHeartbeatRadio,
     startRadio,
     undoDislike,
   } from '@/modules/radio/actions'
@@ -43,6 +44,37 @@
         return $t('radio__soft_version_tip', { name: undoInfo.name })
       default:
         return $t('radio__soft_song_tip', { name: undoInfo.name })
+    }
+  })
+
+  const reasonText = $derived.by(() => {
+    const id = $playMusicInfo?.musicInfo.id
+    if (!id) return ''
+    const reason = radioState.reasons[id]
+    if (!reason) return ''
+    switch (reason.kind) {
+      case 'rated':
+        return $t('radio__reason_rated', { rating: reason.num ?? 0 })
+      case 'lovedSinger':
+        return $t('radio__reason_loved_singer', { name: reason.value ?? '' })
+      case 'singer':
+        return $t('radio__reason_singer', { name: reason.value ?? '' })
+      case 'album':
+        return $t('radio__reason_album', { name: reason.value ?? '' })
+      case 'folder':
+        return $t('radio__reason_folder', { name: reason.value ?? '' })
+      case 'seedSinger':
+        return $t('radio__reason_seed_singer')
+      case 'seedAlbum':
+        return $t('radio__reason_seed_album')
+      case 'seedFolder':
+        return $t('radio__reason_seed_folder')
+      case 'hot':
+        return $t('radio__reason_hot')
+      case 'explore':
+        return $t('radio__reason_explore')
+      default:
+        return $t('radio__reason_fallback')
     }
   })
 
@@ -191,6 +223,9 @@
           <p class="name">{$musicInfo.name}</p>
           <p class="singer">{$musicInfo.singer}</p>
           <p class="time">{$progress.nowPlayTimeStr} / {$progress.maxPlayTimeStr}</p>
+          {#if reasonText}
+            <p class="reason">{reasonText}</p>
+          {/if}
         </div>
       </div>
       <div class="col-right">
@@ -235,6 +270,10 @@
           <button type="button" class="seed-btn" onclick={handleSeedCurrent}>
             <SvgIcon name="headphones" />
             {$t('radio__seed_current')}
+          </button>
+          <button type="button" class="seed-btn heartbeat-btn" onclick={() => void startHeartbeatRadio()}>
+            <SvgIcon name="love" />
+            {$t('radio__heartbeat_mode')}
           </button>
         </div>
         {#if radioState.seedName && !radioState.seedOpen}
@@ -409,6 +448,13 @@
       font-variant-numeric: tabular-nums;
       opacity: 0.85;
     }
+    .reason {
+      margin-top: 3px;
+      font-size: 11px;
+      line-height: 1.4;
+      color: var(--color-font-label);
+      opacity: 0.85;
+    }
   }
 
   .lyric-box {
@@ -522,6 +568,7 @@
 
   .seed-row {
     display: flex;
+    gap: 10px;
     justify-content: center;
     margin-top: 12px;
   }
@@ -692,6 +739,9 @@
       }
       .time {
         margin-top: 4px;
+        font-size: 12px;
+      }
+      .reason {
         font-size: 12px;
       }
     }
