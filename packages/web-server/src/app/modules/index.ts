@@ -9,11 +9,13 @@ import { appState } from '../app'
 import { workers } from '../worker'
 import { initCommand } from './command'
 import { initExtension } from './extension'
+import { initFolderTreeList } from './folderTreeList'
 import { initHotKey } from './hotKey'
 import { initMusicList } from './musicList'
 import { initPlayer } from './player'
 import { initResources } from './resources'
 import { initSync } from './sync'
+import { initProxyCacheCleanup } from './system'
 // import { initMusicList } from './musicList'
 import { initTheme } from './theme'
 
@@ -24,6 +26,7 @@ export const initModules = async () => {
     initTheme(),
     initDislikeList(workers.dbService),
     initMusicList(),
+    initFolderTreeList(),
     initExtension(),
     initResources(),
     initSync(),
@@ -35,6 +38,7 @@ export const initModules = async () => {
     initCommand(),
     initAppLog(appState.dataPath),
   ])
+  initProxyCacheCleanup()
   // initMusicList()
   // initDielikeList()
   // initUserApi()

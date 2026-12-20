@@ -91,6 +91,26 @@ const preloadNextMusicUrl = async (curTime: number) => {
   preloadMusicInfo.isLoading = false
 }
 
+// 手动切歌时 60s 提前量来不及：每次切歌后在后台预解析后面 2 首的 URL
+// （结果写入服务端 DB 缓存，轮到它们时秒返回）
+let prefetchTimer: number | null = null
+const prefetchUpcomingUrls = async () => {
+  const list = playerState.playList
+  const cur = playerState.playMusicInfo
+  if (!list.length || !cur) return
+  const idx = list.findIndex((m) => m.itemId === cur.itemId)
+  if (idx < 0) return
+  for (let step = 1; step <= 2 && step < list.length; step++) {
+    const target = list[(idx + step) % list.length]
+    if (!target || target.musicInfo.isLocal) continue
+    try {
+      await getMusicUrl({ musicInfo: target.musicInfo })
+    } catch {}
+    // 期间又切歌了则放弃剩下的预取
+    if (playerState.playMusicInfo?.itemId !== cur.itemId) return
+  }
+}
+
 let unregistered = createUnsubscriptionSet()
 export const initPreloadNextMusic = () => {
   onRelease(unregistered.clear.bind(unregistered))
@@ -102,7 +122,22 @@ export const initPreloadNextMusic = () => {
           preloadMusicInfo.preProgress = time
         })
       )
-      unregistered.add(playerEvent.on('musicChanged', resetPreloadInfo))
+      unregistered.add(
+        playerEvent.on('musicChanged', () => {
+          resetPreloadInfo()
+          if (prefetchTimer != null) window.clearTimeout(prefetchTimer)
+          prefetchTimer = window.setTimeout(() => {
+            prefetchTimer = null
+            void prefetchUpcomingUrls()
+          }, 3000)
+        })
+      )
+      unregistered.add(() => {
+        if (prefetchTimer != null) {
+          window.clearTimeout(prefetchTimer)
+          prefetchTimer = null
+        }
+      })
       unregistered.add(
         settingEvent.on('updated', (keys) => {
           if (keys.includes('player.togglePlayMethod')) {
