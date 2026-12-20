@@ -160,34 +160,32 @@ const handleChangeMusics = async (listId: string, filePaths: string[], index = -
 // }
 const handleReadyWatcher = async (listId: string, files: string[], parseMetadata: boolean) => {
   const musics = (await workers.dbService.getListMusics(listId)) as AnyListen.Music.MusicInfoLocal[]
-  const remoteIds = new Set(files)
-  const newMusicIds = new Set<string>()
-  const removedMusicIds = new Set<string>()
-  const localIds = new Set<string>()
+  const remoteFilePaths = new Set(files)
+  const newFilePaths: string[] = []
+  const removedMusicIds: string[] = []
+  const localFilePaths = new Set<string>()
   const deviceId = getDeviceId()
   for (const music of musics) {
-    if (!remoteIds.has(music.id) || music.meta.deviceId !== deviceId) {
-      removedMusicIds.add(music.id)
+    if (music.meta.deviceId !== deviceId || !music.meta.filePath || !remoteFilePaths.has(music.meta.filePath)) {
+      removedMusicIds.push(music.id)
       continue
     }
-    localIds.add(music.id)
+    localFilePaths.add(music.meta.filePath)
   }
-  for (const id of remoteIds) {
-    if (!localIds.has(id)) {
-      newMusicIds.add(id)
-    }
+  for (const filePath of remoteFilePaths) {
+    if (!localFilePaths.has(filePath)) newFilePaths.push(filePath)
   }
-  if (removedMusicIds.size) {
+  if (removedMusicIds.length) {
     await sendMusicListAction({
       action: 'list_music_remove',
       data: {
         listId,
-        ids: Array.from(removedMusicIds),
+        ids: removedMusicIds,
         sync: true,
       },
     })
   }
-  if (newMusicIds.size) await handleAddMusics(listId, Array.from(newMusicIds), parseMetadata)
+  if (newFilePaths.length) await handleAddMusics(listId, newFilePaths, parseMetadata)
   if (parseMetadata) {
     const unparsedMusics = musics.filter((m) => m.meta.unparsed)
     if (!unparsedMusics.length) return
@@ -195,17 +193,17 @@ const handleReadyWatcher = async (listId: string, files: string[], parseMetadata
   }
 }
 const handleMusicAdd = async (listId: string, paths: string[], parseMetadata: boolean) => {
-  const musics = await workers.dbService.getListMusics(listId)
-  const musicIds = new Set(musics.map((m) => m.id))
-  const newIds = paths.filter((p) => !musicIds.has(p))
-  if (!newIds.length) return
-  await handleAddMusics(listId, newIds, parseMetadata)
+  const musics = (await workers.dbService.getListMusics(listId)) as AnyListen.Music.MusicInfoLocal[]
+  const filePaths = new Set(musics.map((m) => m.meta.filePath).filter(Boolean))
+  const newPaths = paths.filter((p) => !filePaths.has(p))
+  if (!newPaths.length) return
+  await handleAddMusics(listId, newPaths, parseMetadata)
 }
 const handleMusicRemove = async (listId: string, paths: string[]) => {
-  const musics = await workers.dbService.getListMusics(listId)
+  const musics = (await workers.dbService.getListMusics(listId)) as AnyListen.Music.MusicInfoLocal[]
   const removedIds: string[] = []
   for (const music of musics) {
-    if (!paths.includes(music.id)) continue
+    if (!paths.includes(music.meta.filePath)) continue
     removedIds.push(music.id)
   }
   if (!removedIds.length) return
@@ -219,14 +217,38 @@ const handleMusicRemove = async (listId: string, paths: string[]) => {
   })
 }
 const handleMusicChanged = async (listId: string, paths: string[]) => {
-  const musics = await workers.dbService.getListMusics(listId)
-  const changedIds: string[] = []
-  for (const music of musics) {
-    if (!paths.includes(music.id)) continue
-    changedIds.push(music.id)
+  const musics = (await workers.dbService.getListMusics(listId)) as AnyListen.Music.MusicInfoLocal[]
+  const deviceId = getDeviceId()
+  for (const filePath of paths) {
+    const old = musics.find((m) => m.meta.filePath === filePath && m.meta.deviceId === deviceId)
+    if (!old) continue
+    const [info] = await workers.utilService.createLocalMusicInfos([filePath], deviceId, true)
+    if (!info) continue
+    if (info.id === old.id) {
+      await sendMusicListAction({
+        action: 'list_music_update',
+        data: [{ id: listId, musicInfo: info }],
+      })
+    } else {
+      // 文件内容变了（重新标签/编码）→ id 变了，删旧条目加新条目
+      await sendMusicListAction({
+        action: 'list_music_remove',
+        data: {
+          listId,
+          ids: [old.id],
+          sync: true,
+        },
+      })
+      await sendMusicListAction({
+        action: 'list_music_add',
+        data: {
+          addMusicLocationType: 'bottom',
+          id: listId,
+          musicInfos: [info],
+        },
+      })
+    }
   }
-  if (!changedIds.length) return
-  await handleChangeMusics(listId, changedIds)
 }
 const syncList = async (list: AnyListen.List.LocalListInfo) => {
   const targetWatch = watcherMap.get(list.id)

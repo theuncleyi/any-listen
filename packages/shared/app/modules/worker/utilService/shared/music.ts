@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+
 import { PIC_FILE_TYPES } from '@any-listen/common/constants'
 import { isLikelyGarbage } from '@any-listen/common/utils'
 import {
@@ -12,6 +15,20 @@ import {
 } from '@any-listen/nodejs'
 import { decodeString } from '@any-listen/nodejs/char'
 import { buildFileMetadata, getFileLyric, getFilePic } from '@any-listen/nodejs/music'
+
+// 本地歌 id = 文件内容 sha1（跨机/改名不变，同一文件在任意设备 id 相同）
+const hashMusicFile = (filePath: string): Promise<string | null> =>
+  new Promise((resolve) => {
+    try {
+      const hash = createHash('sha1')
+      const stream = createReadStream(filePath)
+      stream.on('data', (chunk) => hash.update(chunk))
+      stream.on('error', () => resolve(null))
+      stream.on('end', () => resolve(hash.digest('hex')))
+    } catch {
+      resolve(null)
+    }
+  })
 
 let removeFile = nodeRemoveFile
 export const setRemoveFile = (func: (filePath: string) => Promise<void>) => {
@@ -104,17 +121,20 @@ export const createLocalMusicInfo = async (
   if (!result) return null
   const { unparsed, name, singer, interval, albumName, sizeStr, ext, bitrateLabel, year, trackNo, discNo } = result
 
+  const fileHash = await hashMusicFile(path)
+  if (!fileHash) return null
+
   const now = Date.now()
 
   return {
-    id: path,
+    id: fileHash,
     name,
     singer,
     isLocal: true,
     interval,
     meta: {
       deviceId,
-      musicId: path,
+      musicId: fileHash,
       unparsed,
       albumName,
       filePath: path,

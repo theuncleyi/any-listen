@@ -12,9 +12,28 @@ import {
   play_count,
   play_list,
 } from './modules/index'
+import { migrateDownloadedSongsFromDB } from './modules/download/sync'
+import { migrateLocalMusicIdToHash } from './localIdMigration'
 
 const common = {
-  init,
+  init: async (...args: Parameters<typeof init>) => {
+    const res = await init(...args)
+    if (res !== null) {
+      // 开启跨端共享下载列表前，先做一次历史数据迁移
+      try {
+        migrateDownloadedSongsFromDB()
+      } catch (err) {
+        console.error('[downloadedSongs] migrate from DB failed:', err)
+      }
+      // 一次性迁移：本地歌 id 从绝对路径改为内容 sha1（args[2] = machineId = deviceId）
+      try {
+        await migrateLocalMusicIdToHash(args[2])
+      } catch (err) {
+        console.error('[localIdMigration] migrate failed:', err)
+      }
+    }
+    return res
+  },
   backupDB,
   breakChangeBackup: async () => {
     await breakChangeBackup(getDB())

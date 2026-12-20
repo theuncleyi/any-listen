@@ -1,6 +1,7 @@
 import { LIST_IDS } from '@any-listen/common/constants'
 import _Event, { type EventType } from '@any-listen/nodejs/Event'
 
+import { getDeviceId } from '../../common/deviceId'
 import { verifyListCreate, verifyListDelete, verifyListUpdate, verifyMusicRemove } from '../extension/remoteListProvider'
 import type { DBSeriveTypes } from '../worker/utils'
 import {
@@ -9,6 +10,7 @@ import {
   verifyLocalListMusicRemove,
   verifyLocalListUpdate,
 } from './localListProvider'
+import { appendLoveSyncAdd, appendLoveSyncRemove, readLoveSyncOps } from './loveSync'
 
 let dbService: DBSeriveTypes
 
@@ -196,6 +198,11 @@ export class Event extends _Event {
    * @param isRemote 是否属于远程操作
    */
   async list_music_overwrite(listId: string, musicInfos: AnyListen.Music.MusicInfo[], isRemote = false) {
+    if (listId === LIST_IDS.LOVE && !isRemote) {
+      const oldList = await dbService.getListMusics(LIST_IDS.LOVE)
+      if (oldList.length) appendLoveSyncRemove(oldList.map((m) => m.id))
+      if (musicInfos.length) appendLoveSyncAdd(musicInfos)
+    }
     await dbService.musicOverwrite(listId, musicInfos)
     this.emitEvent('list_music_overwrite', listId, musicInfos, isRemote)
     this.list_music_changed([listId])
@@ -216,6 +223,7 @@ export class Event extends _Event {
     isRemote = false
   ) {
     await dbService.musicsAdd(listId, musicInfos, addMusicLocationType)
+    if (listId === LIST_IDS.LOVE && !isRemote) appendLoveSyncAdd(musicInfos)
     this.emitEvent('list_music_add', listId, musicInfos, addMusicLocationType, isRemote)
     this.list_music_changed([listId])
     this.list_changed()
@@ -237,6 +245,10 @@ export class Event extends _Event {
     isRemote = false
   ) {
     await dbService.musicsMove(fromId, toId, musicInfos, addMusicLocationType)
+    if (!isRemote) {
+      if (fromId === LIST_IDS.LOVE) appendLoveSyncRemove(musicInfos.map((m) => m.id))
+      if (toId === LIST_IDS.LOVE) appendLoveSyncAdd(musicInfos)
+    }
     this.emitEvent('list_music_move', fromId, toId, musicInfos, addMusicLocationType, isRemote)
     this.list_music_changed([fromId, toId])
     this.list_changed()
@@ -280,6 +292,7 @@ export class Event extends _Event {
       }
     }
     await dbService.musicsRemove(listId, ids)
+    if (listId === LIST_IDS.LOVE && !isRemote) appendLoveSyncRemove(ids)
     this.emitEvent('list_music_remove', listId, ids, isSync, isRemote)
     this.list_music_changed([listId])
     this.list_changed()
@@ -329,9 +342,76 @@ export class Event extends _Event {
    * @param isRemote 是否属于远程操作
    */
   async list_music_clear(ids: string[], isRemote = false) {
+    if (ids.includes(LIST_IDS.LOVE) && !isRemote) {
+      const oldList = await dbService.getListMusics(LIST_IDS.LOVE)
+      if (oldList.length) appendLoveSyncRemove(oldList.map((m) => m.id))
+    }
     await dbService.musicsClear(ids)
     this.emitEvent('list_music_clear', ids, isRemote)
     this.list_music_changed(ids)
+    this.list_changed()
+  }
+
+  /**
+   * 合并同机另一实例写入的收藏（love）列表变更
+   */
+  async loveSyncMerge() {
+    const local = await dbService.getListMusics(LIST_IDS.LOVE)
+    const ops = readLoveSyncOps()
+    const localMap = new Map<string, AnyListen.Music.MusicInfo>(local.map((m) => [m.id, m]))
+    const workMap = new Map(localMap)
+    const seen = new Set<string>()
+    let myLocalMap: Map<string, AnyListen.Music.MusicInfo> | null = null
+    // 其他设备的本地歌：按同 id 找到本机的同一份文件，换成自己的 MusicInfo（本机路径/deviceId）
+    const resolveMusic = async (music: AnyListen.Music.MusicInfo) => {
+      if (!music.isLocal || music.meta.deviceId === getDeviceId()) return music
+      if (!myLocalMap) {
+        myLocalMap = new Map()
+        const deviceId = getDeviceId()
+        const lists = await dbService.getAllUserLists()
+        for (const list of lists.userList) {
+          if (list.type !== 'local' || list.meta.deviceId !== deviceId) continue
+          for (const m of await dbService.getListMusics(list.id)) myLocalMap.set(m.id, m)
+        }
+      }
+      return myLocalMap.get(music.id) ?? music
+    }
+    for (const op of ops) {
+      if (op.op === 'add' && op.music) {
+        seen.add(op.id)
+        if (!workMap.has(op.id)) workMap.set(op.id, await resolveMusic(op.music))
+      } else if (op.op === 'remove') {
+        seen.add(op.id)
+        workMap.delete(op.id)
+      }
+    }
+    // 只有本端才有的收藏（开启同步前就有的）补写进共享日志，让另一端也能拿到
+    const toPublish = local.filter((m) => !seen.has(m.id) && workMap.has(m.id))
+    if (toPublish.length) appendLoveSyncAdd(toPublish)
+    const toRemove: string[] = []
+    for (const id of localMap.keys()) {
+      if (!workMap.has(id)) toRemove.push(id)
+    }
+    const toAdd: AnyListen.Music.MusicInfo[] = []
+    for (const [id, music] of workMap) {
+      if (!localMap.has(id)) toAdd.push(music)
+    }
+    if (!toRemove.length && !toAdd.length) return
+    if (toRemove.length) {
+      await dbService.musicsRemove(LIST_IDS.LOVE, toRemove)
+      this.emitEvent('listAction', {
+        action: 'list_music_remove',
+        data: { listId: LIST_IDS.LOVE, ids: toRemove },
+      })
+    }
+    if (toAdd.length) {
+      await dbService.musicsAdd(LIST_IDS.LOVE, toAdd, 'bottom')
+      this.emitEvent('listAction', {
+        action: 'list_music_add',
+        data: { id: LIST_IDS.LOVE, musicInfos: toAdd, addMusicLocationType: 'bottom' },
+      })
+    }
+    this.list_music_changed([LIST_IDS.LOVE])
     this.list_changed()
   }
 

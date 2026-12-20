@@ -3,15 +3,19 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { appendSyncOps, readSyncOps } from '../../../../../common/syncFiles'
+
 import { getDBPath } from '../../db'
 
-const SYNC_FILE = path.join(os.homedir(), '.any-listen-playstats-sync.jsonl')
+// 兼容旧路径：仅用于 .migrated 标记文件（每 DB 本地、不进共享目录）
+const LEGACY_SYNC_FILE = path.join(os.homedir(), '.any-listen-playstats-sync.jsonl')
+const SYNC_NAME = 'playstats'
 
 // 每个运行时（web / desktop 的数据库）各自只迁移一次，避免共用标记导致另一端的旧数据漏迁
 const getMigratedMarker = () => {
   const dbPath = getDBPath() || 'default'
   const hash = crypto.createHash('md5').update(dbPath).digest('hex')
-  return `${SYNC_FILE}.${hash}.migrated`
+  return `${LEGACY_SYNC_FILE}.${hash}.migrated`
 }
 
 export interface PlayStatsSyncOp {
@@ -22,31 +26,15 @@ export interface PlayStatsSyncOp {
   sec?: number
 }
 
-const readOps = (): PlayStatsSyncOp[] => {
-  let raw: string
-  try {
-    raw = fs.readFileSync(SYNC_FILE, 'utf8')
-  } catch {
-    return []
-  }
-  const ops: PlayStatsSyncOp[] = []
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue
-    try {
-      const op = JSON.parse(line) as PlayStatsSyncOp
-      if ((op?.op === 'count' || op?.op === 'time') && typeof op.name === 'string') ops.push(op)
-    } catch {}
-  }
-  return ops
+const isValidPlayStatsOp = (op: unknown): op is PlayStatsSyncOp => {
+  const o = op as PlayStatsSyncOp | null
+  return !!o && (o.op === 'count' || o.op === 'time') && typeof o.name === 'string'
 }
 
+const readOps = (): PlayStatsSyncOp[] => readSyncOps<PlayStatsSyncOp>(SYNC_NAME, isValidPlayStatsOp)
+
 const appendRaw = (ops: PlayStatsSyncOp[]) => {
-  if (!ops.length) return
-  try {
-    fs.appendFileSync(SYNC_FILE, `${ops.map((op) => JSON.stringify(op)).join('\n')}\n`)
-  } catch (err) {
-    console.error('[playStatsSync] write sync file failed:', err)
-  }
+  appendSyncOps(SYNC_NAME, ops)
 }
 
 export const appendPlayStatsOp = (op: Omit<PlayStatsSyncOp, 't'>, t = Date.now()) => {
