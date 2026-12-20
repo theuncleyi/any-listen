@@ -160,12 +160,10 @@ declare namespace AnyListen {
       free: number
     }
     interface SystemStatus {
-      /** 当前服务器（VPS）磁盘 */
-      vps: DiskSpaceInfo
-      /** Mac 磁盘（由同步脚本写入，无数据时为 null） */
-      mac: (DiskSpaceInfo & { updatedAt: number }) | null
-      /** 已下载歌曲数量（本地曲库） */
-      songCount: number
+      /** 当前服务器（VPS）磁盘与本地曲库歌曲数 */
+      vps: DiskSpaceInfo & { songCount: number }
+      /** Mac 磁盘与曲库文件数（由同步脚本写入，无数据时为 null） */
+      mac: (DiskSpaceInfo & { updatedAt: number; songCount: number | null }) | null
     }
 
     type SyncMode =
