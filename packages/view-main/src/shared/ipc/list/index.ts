@@ -56,6 +56,58 @@ export const sortListMusics: AnyListen.IPC.ServerIPC['sortListMusics'] = async (
   return ipc.sortListMusics(id, list, type)
 }
 
+export const createFolderTreeList: AnyListen.IPC.ServerIPC['createFolderTreeList'] = async (rootPath, rootName) => {
+  return ipc.createFolderTreeList(rootPath, rootName)
+}
+
+export const updateMusicTag: AnyListen.IPC.ServerIPC['updateMusicTag'] = async (filePath, name, singer) => {
+  return ipc.updateMusicTag(filePath, name, singer)
+}
+
+export const searchMusicImages: AnyListen.IPC.ServerIPC['searchMusicImages'] = async (query, kind) => {
+  return ipc.searchMusicImages(query, kind)
+}
+
+export const getArtistImages: AnyListen.IPC.ServerIPC['getArtistImages'] = async () => {
+  return ipc.getArtistImages()
+}
+
+export const setArtistImage: AnyListen.IPC.ServerIPC['setArtistImage'] = async (name, imageUrl) => {
+  return ipc.setArtistImage(name, imageUrl)
+}
+
+export const setMusicCover: AnyListen.IPC.ServerIPC['setMusicCover'] = async (filePath, imageUrl) => {
+  return ipc.setMusicCover(filePath, imageUrl)
+}
+
+export const getMusicRatings: AnyListen.IPC.ServerIPC['getMusicRatings'] = async () => {
+  return ipc.getMusicRatings()
+}
+
+export const setMusicRating: AnyListen.IPC.ServerIPC['setMusicRating'] = async (musicId, rating) => {
+  return ipc.setMusicRating(musicId, rating)
+}
+
+export const getPlayStatistics: AnyListen.IPC.ServerIPC['getPlayStatistics'] = async () => {
+  return ipc.getPlayStatistics()
+}
+
+export const getRadioSoftSignals: AnyListen.IPC.ServerIPC['getRadioSoftSignals'] = async () => {
+  return ipc.getRadioSoftSignals()
+}
+
+export const updateRadioSoftSignal: AnyListen.IPC.ServerIPC['updateRadioSoftSignal'] = async (action) => {
+  return ipc.updateRadioSoftSignal(action)
+}
+
+export const getDownloadedSongs: AnyListen.IPC.ServerIPC['getDownloadedSongs'] = async () => {
+  return ipc.getDownloadedSongs()
+}
+
+export const getSystemStatus: AnyListen.IPC.ServerIPC['getSystemStatus'] = async () => {
+  return ipc.getSystemStatus()
+}
+
 // export const importLocalFile: AnyListen.IPC.ServerIPC['importLocalFile'] = async(listId) => {
 //   return ipc.importLocalFile(listId)
 // }

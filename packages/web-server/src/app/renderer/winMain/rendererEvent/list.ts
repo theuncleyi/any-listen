@@ -15,6 +15,10 @@ import {
 } from '@any-listen/app/modules/musicList'
 
 import { getListsCover } from '@/app/modules/musicList'
+import { getSystemStatus } from '@/app/modules/system'
+import { getDownloadedSongs } from '@any-listen/app/modules/downloadedSongs'
+import { getRadioSoftSignals, updateRadioSoftSignal } from '@any-listen/app/modules/radioSoftSignals'
+import { workers } from '@/app/worker'
 import { broadcast } from '@/modules/ipc/websocket'
 
 import type { ExposeClientFunctions, ExposeServerFunctions } from '.'
@@ -60,6 +64,30 @@ export const createExposeList = () => {
     },
     async sortListMusics(event, id, list, type) {
       return sortListMusics(id, list, type)
+    },
+    async getMusicRatings(event) {
+      return workers.dbService.getMusicRatings()
+    },
+    async setMusicRating(event, musicId, rating) {
+      const map = await workers.dbService.getMusicRatings()
+      if (rating > 0) map[musicId] = rating
+      else delete map[musicId]
+      await workers.dbService.saveMusicRatings(map)
+    },
+    async getPlayStatistics(event) {
+      return workers.dbService.getPlayStatistics()
+    },
+    async getRadioSoftSignals(event) {
+      return getRadioSoftSignals()
+    },
+    async updateRadioSoftSignal(event, action) {
+      return updateRadioSoftSignal(action)
+    },
+    async getDownloadedSongs(event) {
+      return getDownloadedSongs()
+    },
+    async getSystemStatus(event) {
+      return getSystemStatus()
     },
   } satisfies Partial<ExposeClientFunctions>
 }

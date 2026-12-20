@@ -155,6 +155,19 @@ declare namespace AnyListen {
       singer: string
     }
 
+    interface DiskSpaceInfo {
+      total: number
+      free: number
+    }
+    interface SystemStatus {
+      /** 当前服务器（VPS）磁盘 */
+      vps: DiskSpaceInfo
+      /** Mac 磁盘（由同步脚本写入，无数据时为 null） */
+      mac: (DiskSpaceInfo & { updatedAt: number }) | null
+      /** 已下载歌曲数量（本地曲库） */
+      songCount: number
+    }
+
     type SyncMode =
       | 'merge_local_remote'
       | 'merge_remote_local'
@@ -195,6 +208,8 @@ declare namespace AnyListen {
       updateRadioSoftSignal: (action: RadioSoftSignalUpdate) => void
       /** 获取下载列表内的歌曲（仅歌名/歌手，跨端共享，用于电台过滤） */
       getDownloadedSongs: () => DownloadedSong[]
+      /** 获取磁盘剩余空间与已下载歌曲数量 */
+      getSystemStatus: () => SystemStatus
     }>
     type ServerIPCActions<Socket = undefined> = IPC.WarpIPCHandlerActions<Socket, ServerActions>
 

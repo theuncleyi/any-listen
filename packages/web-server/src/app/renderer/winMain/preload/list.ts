@@ -59,5 +59,26 @@ export const createClientList = (ipcSocket: IPCSocket) => {
     async sortListMusics(id, list, type) {
       return ipcSocket.remoteQueueList.sortListMusics(id, list, type)
     },
+    async getMusicRatings() {
+      return ipcSocket.remoteQueueList.getMusicRatings()
+    },
+    async setMusicRating(musicId, rating) {
+      return ipcSocket.remoteQueueList.setMusicRating(musicId, rating)
+    },
+    async getPlayStatistics() {
+      return ipcSocket.remoteQueueList.getPlayStatistics()
+    },
+    async getRadioSoftSignals() {
+      return ipcSocket.remoteQueueList.getRadioSoftSignals()
+    },
+    async updateRadioSoftSignal(action) {
+      return ipcSocket.remoteQueueList.updateRadioSoftSignal(action)
+    },
+    async getDownloadedSongs() {
+      return ipcSocket.remoteQueueList.getDownloadedSongs()
+    },
+    async getSystemStatus() {
+      return ipcSocket.remoteQueueList.getSystemStatus()
+    },
   } satisfies Partial<AnyListen.IPC.ServerIPC>
 }
