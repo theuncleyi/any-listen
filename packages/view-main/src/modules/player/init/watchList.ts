@@ -27,6 +27,8 @@ import { playerState } from '../store/state'
 
 let syncId = ''
 const checkListSync = async () => {
+  // 电台队列是虚拟列表（不在曲库 DB 里），不参与队列-列表联动同步
+  if (String(playerState.playInfo.listId ?? '').startsWith('radio_')) return true
   if (syncId || playerState.playInfo.source != 'local') return playerState.playInfo.isLinkedList
   const currentMusicList = playerState.playList.filter((m) => !m.playLater)
   const targetMusicList = await getListMusics(playerState.playInfo.listId)
@@ -55,7 +57,7 @@ const changedListIds = new Set<string | null>()
 const throttleListChangeSync = throttle(async () => {
   if (!playerState.inited) return
   const targetListId = playerState.playInfo.listId
-  if (!targetListId || playerState.playInfo.source != 'local') {
+  if (!targetListId || targetListId.startsWith('radio_') || playerState.playInfo.source != 'local') {
     syncId = ''
     return
   }
@@ -98,11 +100,18 @@ const throttleListChangeSync = throttle(async () => {
 }, 500)
 const handleListChangeSync = (listIds: string[]) => {
   for (const id of listIds) {
+    if (id?.startsWith('radio_')) continue
     changedListIds.add(id)
   }
   // 标记用于让在途的队列同步失效，编辑的不是当前播放列表时不该动它，
   // 否则在途同步会在 fetch 后中止且不会被重试
-  if (playerState.playInfo.listId && listIds.includes(playerState.playInfo.listId)) syncId = generateId()
+  if (
+    playerState.playInfo.listId &&
+    !playerState.playInfo.listId.startsWith('radio_') &&
+    listIds.includes(playerState.playInfo.listId)
+  ) {
+    syncId = generateId()
+  }
   throttleListChangeSync()
 }
 

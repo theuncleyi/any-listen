@@ -51,6 +51,7 @@ export {
 } from './playerRemoteAction'
 
 export {
+  getListPlaySeq,
   collectMusic,
   dislikeMusic,
   pause,

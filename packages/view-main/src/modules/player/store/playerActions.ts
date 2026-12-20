@@ -30,6 +30,9 @@ import { addPlayHistoryList, getMusicLyric, getMusicPic, getMusicUrl, setPlayHis
 import { playerState } from './state'
 
 let gettingUrlId = ''
+let listPlaySeq = 0
+export const getListPlaySeq = () => listPlaySeq
+let listPlayChain: Promise<void> = Promise.resolve()
 const createDelayNextTimeout = (delay: number) => {
   let timeout: number | null
   const clearDelayNextTimeout = () => {
@@ -135,6 +138,8 @@ export const setMusicUrl = (musicInfo: AnyListen.Music.MusicInfo, isRefresh?: bo
     .then((url) => {
       if (!url) return
       setResource(url)
+      // 显式调用 play()，避免锁屏/后台等场景下依赖 autoplay 属性不生效
+      if (playerState.playing) setPlay()
     })
     .catch((err: Error) => {
       console.log(err)
@@ -304,7 +309,7 @@ const handlePlay = () => {
   setMusicUrl(playMusicInfo.musicInfo)
 }
 
-const handlePlayList = async (
+const runHandlePlayList = async (
   listId: string,
   source: AnyListen.Player.SourceType,
   targetList: AnyListen.Music.MusicInfo[],
@@ -350,6 +355,19 @@ const handlePlayList = async (
   if (settingState.setting['player.isAutoCleanPlayedList'] || prevListId != listId || isClianHistory) {
     await Promise.all([setPlayListMusicUnplayedAll(), setPlayHistoryList([])])
   }
+}
+const handlePlayList = (
+  listId: string,
+  source: AnyListen.Player.SourceType,
+  targetList: AnyListen.Music.MusicInfo[],
+  index: number,
+  isClianHistory = false
+): Promise<void> => {
+  listPlaySeq++
+  // 串行执行：并发调用会在 await 处交错、互相覆盖播放状态，后发起的调用必须完整生效
+  const run = listPlayChain.then(() => runHandlePlayList(listId, source, targetList, index, isClianHistory))
+  listPlayChain = run.catch(() => {})
+  return run
 }
 /**
  * 播放列表内歌曲

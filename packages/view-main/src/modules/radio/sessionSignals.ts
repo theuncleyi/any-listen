@@ -64,6 +64,7 @@ export const initSessionSignals = () => {
   if (inited) return
   inited = true
   playerEvent.on('musicChanged', () => {
+    if (!playerState.inited) return
     if (
       radioState.active &&
       tracked &&

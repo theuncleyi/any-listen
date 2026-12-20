@@ -57,7 +57,11 @@ const init = async (isInited: boolean) => {
     }
     if (settingState.setting['player.startupAutoPlay']) play()
   }
-  setInited(true)
+  // musicChanged 监听器经 queueMicrotask 延迟派发，延后一拍再标记 inited，
+  // 让监听器能把这里恢复曲目触发的 musicChanged 与用户切歌区分开
+  queueMicrotask(() => {
+    setInited(true)
+  })
 }
 
 let unregistereds = createUnsubscriptionSet()

@@ -8,8 +8,8 @@ import { hasDislike } from '@/modules/dislikeList/store/actions'
 import { resourceList } from '@/modules/extension/reactive.svelte'
 import { getListMusics } from '@/modules/musicLibrary/actions'
 import { userListsAll } from '@/modules/musicLibrary/reactive.svelte'
-import { play, skipNext } from '@/modules/player/actions'
-import { addPlayListMusic, playList } from '@/modules/player/store/actions'
+import { play, skipNext, stop } from '@/modules/player/actions'
+import { addPlayListMusic, getListPlaySeq, playList } from '@/modules/player/store/actions'
 import { playerState } from '@/modules/player/store/state'
 import { ratingState } from '@/modules/rating/state.svelte'
 import { getData as getHotSearchData } from '@/modules/resource/search/hot'
@@ -36,6 +36,7 @@ let prevPlayMethod: PlayMethod | null = null
 let radioSessionId = 0
 let currentSeed: AnyListen.Music.MusicInfo | null = null
 let replenishing = false
+let radioBuildSeq = 0
 const sessionOnlineSingers = new Set<string>()
 
 const getPlayMethod = () => settingState.setting['player.togglePlayMethod']
@@ -752,13 +753,21 @@ const buildRadioQueue = async (seed?: AnyListen.Music.MusicInfo | null): Promise
   return { queue, data, usedKeys }
 }
 
+const isRadioPlayStale = (buildSeq: number, startSeq: number) =>
+  buildSeq !== radioBuildSeq || !radioState.active || getListPlaySeq() !== startSeq
+
 const playRadioQueue = async (seed?: AnyListen.Music.MusicInfo | null): Promise<boolean> => {
+  const buildSeq = ++radioBuildSeq
+  const startSeq = getListPlaySeq()
   const { queue, data, usedKeys } = await buildRadioQueue(seed)
+  // 构建期间用户可能已点了别的歌/切换了列表（电台已被置为未激活）或又发起了新的电台构建，此时放弃本次结果
+  if (isRadioPlayStale(buildSeq, startSeq)) return false
   if (!queue.length) {
     showNotify('没有可播放的歌曲')
     return false
   }
   if (getPlayMethod() !== 'listLoop') await updateSetting({ 'player.togglePlayMethod': 'listLoop' })
+  if (isRadioPlayStale(buildSeq, startSeq)) return false
   radioSessionId++
   const listId = `radio_${Date.now()}_${radioSessionId}`
   currentSeed = seed ?? null
@@ -873,6 +882,8 @@ export const closeSeedPage = () => {
 
 export const exitRadio = () => {
   resetSessionSignals()
+  // 退出电台 = 真正关闭：立即停止播放（收起是 RadioPage 的返回键，保持播放）
+  stop()
   radioState.active = false
   radioState.open = false
   radioState.seedOpen = false
