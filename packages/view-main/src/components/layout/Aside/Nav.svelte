@@ -62,21 +62,30 @@
         icon: '#icon-memories',
         iconSize: '0 0 24 24',
         enable: true,
+        hideOnMobile: true,
       },
-      // {
-      //   to: '/download',
-      //   name: $t('download'),
-      //   icon: '#icon-download-2',
-      //   iconSize: '0 0 425.2 425.2',
-      //   // enable: appSetting['download.enable'],
-      //   enable: true,
-      // },
+      {
+        to: '/download',
+        name: '下载',
+        icon: '#icon-download-2',
+        iconSize: '0 0 425.2 425.2',
+        enable: true,
+      },
+      {
+        to: '/stats',
+        name: $t('stats__title'),
+        icon: '#icon-stats',
+        iconSize: '0 0 24 24',
+        enable: true,
+        hideOnMobile: true,
+      },
       {
         to: '/settings',
         name: $t('setting'),
         icon: '#icon-settings',
         iconSize: '0 0 24 24',
         enable: true,
+        hideOnMobile: true,
       },
       {
         to: '/extenstion',
@@ -108,9 +117,10 @@
   enable: boolean
   badgeNum?: number
   waringBadge?: boolean
+  hideOnMobile?: boolean
   onclick?: (e: MouseEvent) => void
 })}
-  <li class="nav-item" role="presentation">
+  <li class="nav-item" class:hide-on-mobile={item.hideOnMobile} role="presentation">
     <a
       class="link"
       class:active={activePath == item.to}
@@ -155,6 +165,7 @@
     enable: true,
     waringBadge: extensionError.val,
     badgeNum: newExtVerNum.val > 0 ? newExtVerNum.val : undefined,
+    hideOnMobile: true,
   })}
 {/snippet}
 
@@ -250,5 +261,11 @@
   .nav-name {
     font-size: 13px;
     line-height: 1.2;
+  }
+
+  @media (max-width: 900px) {
+    .hide-on-mobile {
+      display: none;
+    }
   }
 </style>

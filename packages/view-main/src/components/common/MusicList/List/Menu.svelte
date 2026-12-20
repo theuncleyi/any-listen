@@ -2,7 +2,7 @@
   import { tick } from 'svelte'
   import { t } from '@/plugins/i18n'
   import Menu, { type MenuList } from '@/components/base/Menu.svelte'
-  import { copyName, dislikeMusic, locateMusic, playMusicLater, removeMusic, updateMusicPosition } from './action'
+  import { copyName, dislikeMusic, downloadMusic, locateMusic, playMusicLater, removeMusic, updateMusicPosition } from './action'
   import { hasDislike } from '@/modules/dislikeList/store/actions'
   import type { MenuSelectInfo } from '../type'
   import { showMusicAddModal } from '@/components/apis/musicAddModal'
@@ -10,6 +10,9 @@
   import { appState } from '@/modules/app/store/state'
   import { showMusicToggleModal } from './components/MusicToggleModal'
   import { showMusicSortModal } from './components/MusicSortModal'
+  import { editMusicInfo } from '@/components/apis/musicEditModal'
+  import { upgradeMusicToSQ } from '@/modules/sqUpgrade'
+  import { startRadio } from '@/modules/radio/actions'
 
   type ListType = 'default' | AnyListen.List.UserListType
   let {
@@ -44,6 +47,9 @@
     | 'locate'
     | 'dislike'
     | 'remove'
+    | 'editInfo'
+    | 'upgradeSQ'
+    | 'radioSeed'
   let menuVisible = $state.raw(false)
   let menuLocation = $state.raw({ x: 0, y: 0 })
   let menus = $state.raw<MenuList<MenuType>>([])
@@ -60,8 +66,9 @@
     const newMenu: Array<MenuList<MenuType>[number] | false> = [
       { action: 'play', label: $t('user_list_music_menu__play') },
       { action: 'playLater', label: $t('user_list_music_menu__play_later') },
+      selectInfo.musicInfo.isLocal && { action: 'radioSeed', label: $t('radio__seed_from_music') },
       null,
-      // { action: 'download', label: $t('user_list_music_menu__download') },
+      !selectInfo.musicInfo.isLocal && { action: 'download', label: $t('user_list_music_menu__download') },
       { action: 'addTo', label: $t('user_list_music_menu__add_to') },
       local && !localList && { action: 'moveTo', label: $t('user_list_music_menu__move_to') },
       local && { action: 'sort', label: $t('user_list_music_menu__sort') },
@@ -86,6 +93,18 @@
           disabled: notLocalMusic,
           label: $t('user_list_music_menu__locate'),
         })
+        newMenu.splice(newMenu.findIndex((m) => m && m.action === 'locate') + 1, 0, {
+          action: 'editInfo',
+          disabled: notLocalMusic,
+          label: $t('user_list_music_menu__edit_info'),
+        })
+        if (selectInfo.musicInfo.isLocal && selectInfo.musicInfo.meta.ext.toLowerCase() !== 'flac') {
+          newMenu.splice(newMenu.findIndex((m) => m && m.action === 'editInfo') + 1, 0, {
+            action: 'upgradeSQ',
+            disabled: notLocalMusic,
+            label: '更新至SQ音质',
+          })
+        }
       }
     }
     menus = newMenu.filter((m) => m !== false) as MenuList<MenuType>
@@ -103,6 +122,9 @@
     switch (menu.action) {
       case 'play':
         void onplay?.(selectInfo.musicInfo)
+        break
+      case 'download':
+        void downloadMusic(selectInfo.musicInfo)
         break
       case 'playLater':
         void playMusicLater(
@@ -152,6 +174,15 @@
         break
       case 'locate':
         locateMusic(selectInfo.musicInfo as AnyListen.Music.MusicInfoLocal)
+        break
+      case 'editInfo':
+        void editMusicInfo(selectInfo.musicInfo as AnyListen.Music.MusicInfoLocal)
+        break
+      case 'upgradeSQ':
+        void upgradeMusicToSQ(selectInfo.musicInfo as AnyListen.Music.MusicInfoLocal)
+        break
+      case 'radioSeed':
+        void startRadio(selectInfo.musicInfo)
         break
       case 'toggleSource':
         void showMusicToggleModal(selectInfo.musicInfo, selectInfo.listId)

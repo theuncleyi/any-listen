@@ -1,4 +1,5 @@
 import './dislike_list_ipc'
+import './download_ipc'
 import './extension_ipc'
 import type { ClientCommonActions as _ClientCommonActions } from './ipc_client_common_actions'
 import type { ServerCommonActions as _ServerCommonActions } from './ipc_server_common_actions'
@@ -31,6 +32,7 @@ type ClientAllActions = AnyListen.IPC.ClientCommonActions &
   AnyListen.IPCPlayer.ClientActions &
   AnyListen.IPCList.ClientActions &
   AnyListen.IPCDislikeList.ClientActions &
+  AnyListen.IPCDownload.ClientActions &
   AnyListen.IPCExtension.ClientActions &
   AnyListen.IPCSync.ClientActions
 type ServerAllActions = AnyListen.IPC.ServerCommonActions &
@@ -40,6 +42,7 @@ type ServerAllActions = AnyListen.IPC.ServerCommonActions &
   AnyListen.IPCPlayer.ServerActions &
   AnyListen.IPCList.ServerActions &
   AnyListen.IPCDislikeList.ServerActions &
+  AnyListen.IPCDownload.ServerActions &
   AnyListen.IPCExtension.ServerActions &
   AnyListen.IPCDesktopLyric.ServerActions &
   AnyListen.IPCSoundEffect.ServerActions &
@@ -67,6 +70,7 @@ declare global {
       type ServerCommonActions = _ServerCommonActions &
         IPCMusic.ServerActions &
         IPCResource.ServerActions &
+        IPCDownload.ServerActions &
         IPCSoundEffect.ServerActions
       type ClientCommonActions = _ClientCommonActions
 

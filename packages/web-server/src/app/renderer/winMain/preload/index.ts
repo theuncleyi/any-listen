@@ -5,6 +5,7 @@ import { createClientApp, createExposeApp } from './app'
 import { createClientData } from './data'
 import { createClientDesktopLyric } from './desktopLyric'
 import { createClientDislike, createExposeDislike } from './dislike'
+import { createClientDownload, createExposeDownload } from './download'
 import { createClientExtension, createExposeExtension } from './extension'
 import { createClientHotkey, createExposeHotkey } from './hotkey'
 import { createClientList, createExposeList } from './list'
@@ -48,6 +49,7 @@ const connectIPCService: AnyListen.IPC.ConnectIPCSrivice = ({
     ...createExposeHotkey(clientCall),
     ...createExposeList(clientCall),
     ...createExposeDislike(clientCall),
+    ...createExposeDownload(clientCall),
     ...createExposeTheme(clientCall),
     ...createExposeExtension(clientCall),
     ...createExposeSync(clientCall),
@@ -70,6 +72,7 @@ const connectIPCService: AnyListen.IPC.ConnectIPCSrivice = ({
         ...createClientMusic(ipcSocket),
         ...createClientResource(ipcSocket),
         ...createClientDislike(ipcSocket),
+        ...createClientDownload(ipcSocket),
         ...createClientTheme(ipcSocket),
         ...createClientExtension(ipcSocket),
         ...createClientSoundEffect(ipcSocket),

@@ -6,6 +6,8 @@
   import Image from '@/components/base/Image.svelte'
   import Dropdown from '@/components/material/Dropdown.svelte'
   import BtnMerge from '@/components/base/BtnMerge.svelte'
+  import { downloadAndRemoveLoveMusic } from '@/modules/loveDownload'
+  import { LIST_IDS } from '@any-listen/common/constants'
   let {
     source,
     disabled,
@@ -22,6 +24,7 @@
     onfind,
     onduplicate,
     onsort,
+    onpicclick,
   }: {
     source: AnyListen.Player.SourceType
     disabled: boolean
@@ -38,13 +41,21 @@
     onfind: () => void
     onduplicate: () => void
     onsort: () => void
+    onpicclick?: () => void
   } = $props()
 </script>
 
 <div class="header">
-  <div class="left">
-    <Image src={listinfo.pic} icon={listinfo.picIcon} />
-  </div>
+  {#if onpicclick}
+    <button class="left" aria-label={$t('artist_image__change')} onclick={onpicclick}>
+      <Image src={listinfo.pic} icon={listinfo.picIcon} />
+      <div class="pic-edit"><SvgIcon name="edit" /></div>
+    </button>
+  {:else}
+    <div class="left">
+      <Image src={listinfo.pic} icon={listinfo.picIcon} />
+    </div>
+  {/if}
   <div class="right">
     <div class="info">
       <h3 class="title">{listinfo.name}</h3>
@@ -70,6 +81,12 @@
           <SvgIcon name="list-random" />
           {$t('play_random')}
         </Btn>
+        {#if listinfo.id === LIST_IDS.LOVE}
+          <Btn disabled={!musiccount || disabled} icontext onclick={() => void downloadAndRemoveLoveMusic()}>
+            <SvgIcon name="download-2" />
+            {$t('love_download__button')}
+          </Btn>
+        {/if}
         {#if source !== 'local' && saveable}
           <BtnMerge>
             <Btn {disabled} icontext onclick={onsave}>
@@ -126,8 +143,35 @@
   }
 
   .left {
+    position: relative;
     width: 140px;
     height: 140px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+
+    .pic-edit {
+      position: absolute;
+      right: 6px;
+      bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background-color: var(--color-primary-dark-800-alpha-200);
+      color: var(--color-000);
+      opacity: 0;
+      transition: opacity @transition-normal;
+      pointer-events: none;
+    }
+
+    &:hover .pic-edit {
+      opacity: 1;
+    }
   }
 
   .right {
@@ -182,5 +226,64 @@
     // :global(.btn) {
     //   margin-right: 10px;
     // }
+  }
+
+  @media (max-width: 900px) {
+    .header {
+      display: grid;
+      grid-template-columns: 84px minmax(0, 1fr);
+      gap: 8px 12px;
+      align-items: start;
+      padding: 10px 12px 8px;
+    }
+
+    .left {
+      flex: none;
+      width: 84px;
+      height: 84px;
+    }
+
+    .right {
+      display: contents;
+    }
+
+    .info {
+      min-width: 0;
+    }
+
+    .title {
+      display: -webkit-box;
+      overflow: hidden;
+      font-size: 17px;
+      line-height: 1.3;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+
+    .info-item {
+      gap: 8px;
+      padding-top: 3px;
+      font-size: 12px;
+    }
+
+    .control-btns {
+      grid-column: 1 / -1;
+      flex-flow: row wrap;
+      gap: 8px;
+      margin-top: 0;
+
+      .btns {
+        flex-flow: row wrap;
+        gap: 6px;
+      }
+
+      :global(.btn) {
+        padding: 7px 10px;
+        font-size: 13px;
+      }
+      :global(.btn.icon) {
+        --size: 30px;
+      }
+    }
   }
 </style>
