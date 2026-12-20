@@ -14,7 +14,8 @@ import { getMusicUrl } from '../store/playerRemoteAction'
 import { playerState } from '../store/state'
 
 let audio: HTMLAudioElement
-const PRELOAD_TIME = 15
+// 在线歌解析 URL 可能要 10~20 秒，提前 60 秒开始预解析下一首，避免切歌时干等
+const PRELOAD_TIME = 60
 const initAudio = () => {
   // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
   if (audio) return

@@ -429,6 +429,20 @@ const getRadioSearchSources = (): RadioSearchSource[] => {
   }
 }
 
+// 只保留有 musicUrl 能力的搜索源（如 musicfree）：其搜索结果可直接一步取链，
+// 而 online-metadata 等只有元数据搜索的源，播放时要额外走跨源搜索匹配，慢很多
+const getRadioMusicSearchSources = (): RadioSearchSource[] => {
+  const sources = getRadioSearchSources()
+  try {
+    const urlSources = get(resourceList).resources.musicUrl ?? []
+    const canResolve = new Set(urlSources.map((s) => s.id))
+    const usable = sources.filter((s) => canResolve.has(s.id))
+    return usable.length ? usable : sources
+  } catch {
+    return sources
+  }
+}
+
 const shuffleList = <T>(list: T[]): T[] => {
   const arr = [...list]
   for (let i = arr.length - 1; i > 0; i--) {
@@ -598,7 +612,7 @@ const isUsableOnlineSong = (item: AnyListen.Music.MusicInfoOnline) => {
 }
 
 const searchOnlineSongs = async (queries: RadioQuery[]): Promise<AnyListen.Music.MusicInfoOnline[]> => {
-  const sources = getRadioSearchSources()
+  const sources = getRadioMusicSearchSources()
   if (!queries.length || !sources.length) return []
   const tasks: Array<{ query: RadioQuery; source: RadioSearchSource }> = []
   for (const query of queries) {
