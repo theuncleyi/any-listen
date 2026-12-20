@@ -125,6 +125,23 @@ const filterResponseHeaders = (headers: Record<string, string | string[]>) => {
   }
   return newHeaders
 }
+// iOS Safari 对 <audio> 的 MIME 很严格：上游 CDN 常返回 application/octet-stream，需按扩展名纠正为正确的 audio/* 等，否则 Safari 不播放
+const fixResponseContentType = (headers: Record<string, string | string[]>, ...uris: Array<string | undefined>) => {
+  const contentType = typeof headers['content-type'] === 'string' ? headers['content-type'].toLowerCase() : ''
+  if (contentType && contentType !== 'application/octet-stream' && contentType !== 'binary/octet-stream') return
+  for (const uri of uris) {
+    if (!uri) continue
+    let pathname = uri
+    try {
+      if (isUrl(uri)) pathname = new URL(uri).pathname
+    } catch {}
+    const mime = getMimeType(pathname)
+    if (mime && mime !== 'application/octet-stream') {
+      headers['content-type'] = mime
+      return
+    }
+  }
+}
 export const proxyRequest = async (name: string, rawHeaders?: IncomingHttpHeaders): Promise<Result | null> => {
   if (name.length > 128 || !/^[\w.]+$/.test(name)) return null
 
@@ -190,9 +207,14 @@ export const proxyRequest = async (name: string, rawHeaders?: IncomingHttpHeader
     })
     proxyServerState.activeWriteStreams.set(name, writeStream)
   }
+  const headers = filterResponseHeaders(resp.headers)
+  fixResponseContentType(headers, proxyInfo.url, name)
+  if (!headers['accept-ranges'] && typeof resp.headers['content-range'] === 'string') {
+    headers['accept-ranges'] = 'bytes'
+  }
   return {
     statusCode: resp.statusCode,
-    headers: filterResponseHeaders(resp.headers),
+    headers,
     body: tee || resp.body,
   }
 }
@@ -222,9 +244,14 @@ export const proxyRequestByUrl = async (url: string, rawHeaders?: IncomingHttpHe
     return null
   }
 
+  const headers = filterResponseHeaders(resp.headers)
+  fixResponseContentType(headers, url)
+  if (!headers['accept-ranges'] && typeof resp.headers['content-range'] === 'string') {
+    headers['accept-ranges'] = 'bytes'
+  }
   return {
     statusCode: resp.statusCode,
-    headers: filterResponseHeaders(resp.headers),
+    headers,
     body: resp.body,
   }
 }

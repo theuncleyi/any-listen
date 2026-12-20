@@ -1,3 +1,7 @@
+import fs from 'node:fs'
+import path from 'node:path'
+
+import { proxyServerState } from '@any-listen/app/modules/proxyServer'
 import {
   getMusicLyricByExtensionSource,
   getMusicLyric as getMusicLyricResource,
@@ -12,6 +16,20 @@ import { appState } from '@/app/app'
 import { workers } from '@/app/worker'
 
 import { getCachedLyricInfo, saveLyricInfo } from './shared'
+
+// 缓存的代理 URL（al-ps-host:/api/p_static/<name>）指向进程内存里的 proxyMap，
+// 服务重启后会失效（404），此时需要重新解析而不是直接返回缓存
+const PROXY_STATIC_URL_PREFIX = 'al-ps-host:/api/p_static/'
+const isCachedUrlUsable = (url: string) => {
+  if (!url.startsWith(PROXY_STATIC_URL_PREFIX)) return true
+  const name = url.slice(PROXY_STATIC_URL_PREFIX.length)
+  if (proxyServerState.proxyMap.has(name)) return true
+  try {
+    return fs.existsSync(path.join(proxyServerState.cacheDir, name))
+  } catch {
+    return false
+  }
+}
 
 export const getMusicUrlByExtSource = async ({
   musicInfo,
@@ -28,7 +46,9 @@ export const getMusicUrlByExtSource = async ({
 }): Promise<AnyListen.IPCMusic.MusicUrlInfo> => {
   const targetQuality = quality ?? appState.appSetting['player.playQuality']
   const cachedUrl = await workers.dbService.getMusicUrl(buildMusicCacheId(musicInfo, targetQuality))
-  if (cachedUrl && !isRefresh) return { isFromCache: true, quality: targetQuality, url: cachedUrl }
+  if (cachedUrl && !isRefresh && isCachedUrlUsable(cachedUrl)) {
+    return { isFromCache: true, quality: targetQuality, url: cachedUrl }
+  }
   const info = await getMusicUrlByExtensionSource({
     musicInfo,
     quality: targetQuality,
@@ -55,7 +75,9 @@ export const getMusicUrl = async ({
   const targetQuality = quality ?? appState.appSetting['player.playQuality']
   const id = buildMusicCacheId(musicInfo, targetQuality)
   const cachedUrl = await workers.dbService.getMusicUrl(id)
-  if (cachedUrl && !isRefresh) return { isFromCache: true, quality: targetQuality, url: cachedUrl }
+  if (cachedUrl && !isRefresh && isCachedUrlUsable(cachedUrl)) {
+    return { isFromCache: true, quality: targetQuality, url: cachedUrl }
+  }
   const info = await getMusicUrlResource({
     musicInfo,
     quality: targetQuality,
