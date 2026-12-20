@@ -2,7 +2,6 @@ import fs, { type ReadStream } from 'node:fs'
 import type { IncomingHttpHeaders } from 'node:http'
 import { PassThrough } from 'node:stream'
 
-import { MEDIA_FILE_TYPES } from '@any-listen/common/constants'
 import { getMimeType } from '@any-listen/common/mime'
 import { isUrl } from '@any-listen/common/utils'
 import { extname, getFileStats, joinPath, removeFileIgnoreError } from '@any-listen/nodejs'
@@ -172,14 +171,10 @@ export const proxyRequest = async (name: string, rawHeaders?: IncomingHttpHeader
     return null
   }
 
-  // 要音频却拿到 JSON/文本错误体（如源站死链返回 200 的 JSON 报错页），直接判失败，
-  // 让客户端快速跳歌而不是等音频超时
+  // 代理音频拿到 JSON/文本错误体（如源站死链返回 200 的 JSON 报错页），直接判失败，
+  // 让客户端快速跳歌而不是等音频超时（代理名常无扩展名，不能依赖 ext 判断）
   const respContentType = typeof resp.headers['content-type'] === 'string' ? resp.headers['content-type'].toLowerCase() : ''
-  if (
-    ext &&
-    (MEDIA_FILE_TYPES as readonly string[]).includes(ext.slice(1)) &&
-    (respContentType.includes('json') || respContentType.startsWith('text/'))
-  ) {
+  if (respContentType.includes('json') || respContentType.startsWith('text/')) {
     logs.ProxyService.logcat.warn(`Proxy request got non-media content (${respContentType}), url: ${proxyInfo.url}`)
     resp.body.destroy()
     return null
