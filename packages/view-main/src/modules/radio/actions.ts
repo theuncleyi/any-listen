@@ -1045,9 +1045,31 @@ const inferStyleFromSinger = (singer?: string): string => {
 }
 // 本地/下载歌曲的文件夹名 → 风格（下载文件夹通常就是用户自己按曲风分的）；
 // 未知歌手歌曲没它时风格只能瞎猜 pop/古风，心动模式就会跑偏
+// 用户在本地曲库工具里手动标注的「文件夹 → 曲风」映射（存 localStorage + loader 配置云端共享）
+const FOLDER_STYLE_KEY = 'radioFolderStyleOverrides'
+let folderStyleOverrides: Record<string, string> = (() => {
+  try {
+    const raw = localStorage.getItem(FOLDER_STYLE_KEY)
+    if (raw) {
+      const data = JSON.parse(raw) as unknown
+      if (data && typeof data === 'object') return data as Record<string, string>
+    }
+  } catch {}
+  return {}
+})()
+export const getFolderStyleOverrides = (): Record<string, string> => ({ ...folderStyleOverrides })
+export const setFolderStyleOverrides = (map: Record<string, string>) => {
+  folderStyleOverrides = { ...map }
+  try {
+    localStorage.setItem(FOLDER_STYLE_KEY, JSON.stringify(folderStyleOverrides))
+  } catch {}
+  void updateExtensionSettings('musicfree-source-loader', { radioFolderStyles: folderStyleOverrides }).catch(() => {})
+}
 const inferStyleFromFolder = (folder?: string): string => {
   const f = normalizeTag(folder)
   if (!f) return ''
+  const override = folderStyleOverrides[f]
+  if (override) return override
   if (/古风|国风|中国风|戏腔|仙侠|古风歌曲/.test(f)) return 'guofeng'
   if (/粤语|港乐|广东歌|粤语歌/.test(f)) return 'cantonese'
   if (/英文|欧美|英语/.test(f)) return 'western'
@@ -1182,9 +1204,68 @@ const computeHeartbeatMatch = (
   return { norm, percent: Math.round(norm * 100), detail: details.join(',') }
 }
 
-const pickExploreArtistFrom = (artists: string[]): string => {
+const pickExploreArtistFrom = (artists: string[], affinity?: Map<string, number>): string => {
   const fresh = artists.filter((a) => !recentQuerySingers.includes(a))
-  return pickRandom(fresh.length ? fresh : artists, 1)[0] ?? ''
+  const pool = fresh.length ? fresh : artists
+  if (!pool.length) return ''
+  if (!affinity?.size) return pickRandom(pool, 1)[0] ?? ''
+  // 口味加权抽样：收藏/播放统计里常听的歌手更容易被选作搜索种子
+  let total = 0
+  const weights = pool.map((artist) => {
+    const w = 0.4 + (affinity.get(artist) ?? 0)
+    total += w
+    return w
+  })
+  let roll = Math.random() * total
+  for (let i = 0; i < pool.length; i++) {
+    roll -= weights[i]!
+    if (roll <= 0) return pool[i]!
+  }
+  return pool[pool.length - 1]!
+}
+// 口味风格向量：把收藏/评分/播放次数/本地曲库（文件夹曲风 + 歌手风格）折算成各曲风偏好占比
+const computeTasteStyleWeights = (data: RadioData): Map<string, number> => {
+  const raw = new Map<string, number>()
+  const add = (style: string, val: number) => {
+    if (style) raw.set(style, (raw.get(style) ?? 0) + val)
+  }
+  const ratings = ratingState.ratings
+  const favoriteIds = new Set(data.loveSongs.map((m) => m.id))
+  const playCounts = new Map<string, number>()
+  for (const item of data.statsSongs) playCounts.set(`${item.name} ${item.singer}`, item.count)
+  for (const song of data.allSongs) {
+    const style = inferStyleFromSinger(song.singer) || inferStyleFromFolder(data.folderMap.get(song.id))
+    if (!style) continue
+    let w = 0.3
+    if (favoriteIds.has(song.id)) w += 2
+    const rating = ratings[song.id] ?? 0
+    if (rating > 0) w += (rating - 3) * 0.8
+    const plays = playCounts.get(`${song.name} ${song.singer}`) ?? 0
+    if (plays > 0) w += Math.min(1.5, Math.log2(1 + plays) * 0.35)
+    add(style, w)
+  }
+  for (const song of data.loveSongs) add(inferStyleFromSinger(song.singer), 1.5)
+  for (const singer of data.statsSingers) {
+    add(inferStyleFromSinger(singer.name), Math.min(2, Math.log2(1 + singer.count) * 0.4))
+  }
+  const total = Array.from(raw.values()).reduce((sum, val) => sum + val, 0)
+  const shares = new Map<string, number>()
+  if (total > 0) {
+    for (const [key, val] of raw) shares.set(key, val / total)
+  }
+  return shares
+}
+// 歌手亲和度：收藏 + 播放统计里经常听的歌手权重更高（用于风格池内加权选搜索种子）
+const buildSingerAffinity = (data: RadioData): Map<string, number> => {
+  const map = new Map<string, number>()
+  const add = (name: string, val: number) => {
+    if (name) map.set(name, (map.get(name) ?? 0) + val)
+  }
+  for (const song of data.loveSongs) {
+    for (const part of splitSingers(song.singer ?? '')) add(part, 2)
+  }
+  for (const singer of data.statsSingers) add(singer.name, Math.min(2.5, Math.log2(1 + singer.count) * 0.5))
+  return map
 }
 const pickWeightedStreams = <T extends { weight: number }>(items: T[], count: number): T[] => {
   const pool = [...items]
@@ -1204,8 +1285,8 @@ const pickWeightedStreams = <T extends { weight: number }>(items: T[], count: nu
   }
   return picked
 }
-// ε-greedy 风格流选择：ε 自适应（近期完播率高→更大胆探索，快跳多→收紧），其余按「基础权重 × 风格反馈系数」加权抽样
-const pickStyleStreamPools = (count: number): typeof STYLE_STREAM_POOLS => {
+// ε-greedy 风格流选择：ε 自适应（近期完播率高→更大胆探索，快跳多→收紧），其余按「基础权重 × 风格反馈系数 × 口味占比」加权抽样
+const pickStyleStreamPools = (count: number, tasteWeights?: Map<string, number>): typeof STYLE_STREAM_POOLS => {
   if (Math.random() < getExplorationRate()) {
     const pool = [...STYLE_STREAM_POOLS]
     const picked: typeof STYLE_STREAM_POOLS = []
@@ -1214,10 +1295,16 @@ const pickStyleStreamPools = (count: number): typeof STYLE_STREAM_POOLS => {
     }
     return picked
   }
-  const weighted = STYLE_STREAM_POOLS.map((item) => ({
-    ...item,
-    weight: Math.max(0.15, item.weight * getStyleFeedbackMultiplier(item.key)),
-  }))
+  const hasTaste = !!tasteWeights?.size
+  const weighted = STYLE_STREAM_POOLS.map((item) => {
+    const share = tasteWeights?.get(item.key) ?? 0
+    // 口味占比高的曲风明显加权；没有口味数据时退回纯基础权重
+    const tasteBoost = hasTaste ? 0.55 + 1.5 * share : 1
+    return {
+      ...item,
+      weight: Math.max(0.15, item.weight * getStyleFeedbackMultiplier(item.key) * tasteBoost),
+    }
+  })
   return pickWeightedStreams(weighted, count)
 }
 
@@ -1389,11 +1476,14 @@ const buildSearchQueries = async (
     })
     return result
   }
-  // 个人模式：多风格路混合 —— 按权重抽 3 个偏好风格池（华语流行/粤语/国风/英文/说唱/乡村）+ 1 个「其他风格」池，
-  // 每路随机抽一个该风格的歌手做搜索词；各流结果在排队时轮流交错，保证风格混合
+  // 个人模式：多风格路混合 —— 按「口味向量（收藏/评分/播放/曲库曲风）× 风格反馈」抽 3 个偏好风格池
+  // （华语流行/粤语/国风/英文/说唱/乡村）+ 1 个「其他风格」池，每路按歌手亲和度加权抽一个搜索种子；
+  // 各流结果在排队时轮流交错，保证风格混合
+  const styleTaste = computeTasteStyleWeights(data)
+  const singerAffinity = buildSingerAffinity(data)
   const queries: RadioQuery[] = []
-  for (const pool of pickStyleStreamPools(3)) {
-    const artist = pickExploreArtistFrom(pool.artists)
+  for (const pool of pickStyleStreamPools(3, styleTaste)) {
+    const artist = pickExploreArtistFrom(pool.artists, singerAffinity)
     if (artist) queries.push({ text: artist, style: pool.key })
   }
   const otherArtist = pickExploreArtistFrom(OTHER_EXPLORE_ARTISTS)
@@ -1959,8 +2049,8 @@ const verifyStreamable = async (url: string): Promise<StreamCheck> => {
     return { ok: false, bytes: null }
   }
 }
-// 预检单曲最长等 10 秒（慢/挂的源没耐心等，直接换下一首候选）
-const PREFLIGHT_RESOLVE_TIMEOUT = 8_000
+// 预检单曲取链最长等 11 秒（比 loader 的 methodTimeout 10s 略长；慢/挂的源没耐心等，直接换下一首候选）
+const PREFLIGHT_RESOLVE_TIMEOUT = 11_000
 const withResolveTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
   new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('preflight timeout')), ms)
@@ -2206,6 +2296,8 @@ const preflightFastBatch = async (
 
 const warmPoolPreflight = async (songs: AnyListen.Music.MusicInfo[]): Promise<void> => {
   for (let i = 0; i < songs.length; i += 4) {
+    // 用户开始用电台了就让路，别和开播抢预检并发
+    if (radioState.active || radioState.building) return
     await Promise.all(songs.slice(i, i + 4).map((song) => preflightMusicUrl(song).catch(() => false)))
   }
   pushPreflightCloud()
@@ -3054,12 +3146,61 @@ export const addHeartbeatCluesFromFavorites = async (count = 2) => {
   await addHeartbeatClues(pickRandom(candidates, count))
 }
 
-/** App 启动后台预热：曲库数据缓存 + 反馈云端合并 + 候选池预载 + 源探测，让进电台更快 */
+/** App 启动/定时后台预热：候选池刷新 + 预检缓存 + 源探活 + 反馈云端合并，让点电台走快速通道秒开 */
+let radioWarming = false
+let lastRadioWarmAt = 0
 export const warmupRadio = async () => {
   try {
-    // 只做轻量预热：候选池 / 预检云缓存 / 反馈云合并（不碰曲库 DB、不触发探活，避免拖慢用户随时点击进电台）
+    if (radioWarming) return
+    if (radioState.active || radioState.building) return
     void loadCandidatePool(40)
     await Promise.all([syncFeedbackWithCloud(), loadPreflightCloud()])
+    // 文件夹曲风标注（本地曲库工具里保存的）从云端同步到本机缓存
+    void (async () => {
+      try {
+        const cfg = (await getExtensionConfigValues('musicfree-source-loader', ['radioFolderStyles'])) as {
+          radioFolderStyles?: Record<string, string>
+        }
+        if (cfg.radioFolderStyles && typeof cfg.radioFolderStyles === 'object' && Object.keys(cfg.radioFolderStyles).length) {
+          folderStyleOverrides = cfg.radioFolderStyles
+          localStorage.setItem(FOLDER_STYLE_KEY, JSON.stringify(folderStyleOverrides))
+        }
+      } catch {}
+    })()
+    // 源探活放后台：顺带让探活失败被踢掉的音源每隔一段时间自动重测恢复
+    void ensureRadioSourceProbe()
+    // 后台标签页不做重活（搜索/预检），避免手机端浪费流量电量
+    if (typeof document !== 'undefined' && document.hidden) return
+    if (Date.now() - lastRadioWarmAt < 8 * 60 * 1000) return
+    radioWarming = true
+    lastRadioWarmAt = Date.now()
+    try {
+      const data = await collectRadioDataCached()
+      if (radioState.active || radioState.building) return
+      const queries = await buildSearchQueries(data, null)
+      const results = await searchOnlineSongs(queries)
+      if (radioState.active || radioState.building) return
+      let streams = collectStreamPools(results, data, null)
+      let usable = streams.reduce((sum, pool) => sum + pool.songs.length, 0)
+      if (!usable && results.some((r) => r.list.length)) {
+        streams = collectStreamPools(results, data, null, false)
+        usable = streams.reduce((sum, pool) => sum + pool.songs.length, 0)
+      }
+      if (!usable) return
+      const ordered = interleaveOrderedStreams(
+        streams
+          .map((pool) => weightShuffleOrder(pool.songs, buildWeights(pool.songs, radioState.mode, data, undefined, [])))
+          .filter((list) => list.length)
+      )
+      if (!ordered.length) return
+      const diversified = mmrOrder(ordered, { lambda: getAdaptiveMmrLambda() })
+      saveCandidatePool(diversified)
+      console.log('[radio] warmup pool ready', diversified.length)
+      // 预检前 16 首并回写预检缓存（上云跨设备共享），点电台时快速通道直接命中已可播的歌
+      await warmPoolPreflight(diversified.slice(0, 16))
+    } finally {
+      radioWarming = false
+    }
   } catch (err) {
     console.warn('[radio] warmup failed', err)
   }

@@ -4,6 +4,9 @@
   import { showSimpleConfirmModal } from '@/components/apis/dialog'
   import { showNotify } from '@/components/apis/notify'
   import { localLibraryAction } from '@/shared/ipc/list'
+  import { getDownloadFolders } from '@/shared/ipc/download'
+  import { getMusicLyric } from '@/shared/ipc/music'
+  import { getFolderStyleOverrides, setFolderStyleOverrides } from '@/modules/radio/actions'
   import type { ListInfo } from '@/components/common/MusicList/type'
 
   let {
@@ -25,6 +28,19 @@
   let busy = $state('')
   let renamePattern = $state('{name} - {singer}')
   let message = $state('')
+  let lyricBusy = $state(false)
+  let lyricProgress = $state({ done: 0, total: 0, ok: 0, skipped: 0, failed: 0 })
+  let folders = $state<string[]>([])
+  let folderStyles = $state<Record<string, string>>({})
+  const STYLE_OPTIONS = [
+    { value: '', label: '不标注' },
+    { value: 'pop', label: '华语流行' },
+    { value: 'cantonese', label: '粤语' },
+    { value: 'guofeng', label: '古风/国风' },
+    { value: 'western', label: '英文/欧美' },
+    { value: 'rap', label: '说唱' },
+    { value: 'country', label: '乡村' },
+  ]
 
   const localItems = $derived.by(() => {
     const items: Array<{ path: string; name: string; singer: string }> = []
@@ -96,6 +112,73 @@
       busy = ''
     }
   }
+
+  const runCompleteLyrics = async () => {
+    if (lyricBusy || busy) return
+    const songs = list.filter((m) => m.isLocal && (m.meta as { filePath?: string }).filePath).slice(0, 80)
+    if (!songs.length) {
+      message = '当前列表没有本地歌曲'
+      return
+    }
+    const ok = await showSimpleConfirmModal(`将为当前列表的 ${songs.length} 首本地歌曲在线匹配歌词并保存，继续？`, {
+      confirmBtn: '开始补全',
+      cancelBtn: '取消',
+    })
+    if (!ok) return
+    lyricBusy = true
+    lyricProgress = { done: 0, total: songs.length, ok: 0, skipped: 0, failed: 0 }
+    try {
+      let cursor = 0
+      const worker = async () => {
+        for (;;) {
+          const idx = cursor++
+          if (idx >= songs.length) return
+          const song = songs[idx]!
+          try {
+            const res = await getMusicLyric({ musicInfo: song })
+            if (res.isFromCache) lyricProgress.skipped++
+            else if (res.info?.lyric) lyricProgress.ok++
+            else lyricProgress.failed++
+          } catch {
+            lyricProgress.failed++
+          }
+          lyricProgress.done++
+        }
+      }
+      await Promise.all(Array.from({ length: 3 }, () => worker()))
+      showNotify(
+        `歌词补全完成：新增 ${lyricProgress.ok}，已有 ${lyricProgress.skipped}，未找到 ${lyricProgress.failed}`,
+        4
+      )
+    } catch (err) {
+      message = `歌词补全失败：${(err as Error).message}`
+    } finally {
+      lyricBusy = false
+    }
+  }
+
+  const loadFolders = async () => {
+    try {
+      const info = await getDownloadFolders()
+      folders = [...info.folders].sort((a, b) => a.localeCompare(b))
+      folderStyles = { ...getFolderStyleOverrides() }
+    } catch (err) {
+      console.warn('load folders failed', err)
+    }
+  }
+
+  const saveFolderStyles = () => {
+    const next: Record<string, string> = {}
+    for (const [key, val] of Object.entries(folderStyles)) {
+      if (val) next[key.trim().toLowerCase()] = val
+    }
+    setFolderStyleOverrides(next)
+    showNotify('已保存文件夹曲风标注（心动模式会按它选歌）', 3)
+  }
+
+  $effect(() => {
+    if (visible) void loadFolders()
+  })
 
   const runBatchRename = async () => {
     const items = localItems
@@ -180,6 +263,51 @@
         <div class="tool-row">
           <Btn min disabled={!!busy} onclick={() => void runAutoCovers()}>自动补全封面</Btn>
         </div>
+      </section>
+
+      <section class="tool-card">
+        <div class="tool-title">批量补全歌词</div>
+        <div class="tool-desc">为当前列表的本地歌曲在线搜索匹配歌词并保存（最多 80 首，已有歌词的自动跳过）。</div>
+        <div class="tool-row">
+          <Btn min disabled={lyricBusy || !!busy} onclick={() => void runCompleteLyrics()}>
+            {lyricBusy ? '补全中…' : '批量补全歌词'}
+          </Btn>
+        </div>
+        {#if lyricBusy || lyricProgress.total}
+          <div class="tool-status">
+            进度 {lyricProgress.done}/{lyricProgress.total} · 新增 {lyricProgress.ok} · 已有 {lyricProgress.skipped} · 未找到 {lyricProgress.failed}
+          </div>
+        {/if}
+      </section>
+
+      <section class="tool-card">
+        <div class="tool-title">按文件夹标注曲风</div>
+        <div class="tool-desc">给下载文件夹指定曲风（如「古风」），心动模式会按它选歌；保存在云端跨设备共享。</div>
+        {#if folders.length}
+          <div class="folder-style-list">
+            {#each folders as folder (folder)}
+              <div class="folder-style-row">
+                <span class="folder-style-name">{folder}</span>
+                <select
+                  class="folder-style-select"
+                  value={folderStyles[folder.toLowerCase()] ?? ''}
+                  onchange={(event) => {
+                    folderStyles = { ...folderStyles, [folder.toLowerCase()]: event.currentTarget.value }
+                  }}
+                >
+                  {#each STYLE_OPTIONS as opt (opt.value)}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                </select>
+              </div>
+            {/each}
+            <div class="tool-row">
+              <Btn min disabled={!!busy} onclick={saveFolderStyles}>保存标注</Btn>
+            </div>
+          </div>
+        {:else}
+          <div class="tool-desc">（没有可标注的文件夹）</div>
+        {/if}
       </section>
 
       <section class="tool-card">
@@ -301,5 +429,33 @@
     margin-top: 8px;
     font-size: 12px;
     color: var(--color-font-label);
+  }
+  .folder-style-list {
+    margin-top: 8px;
+  }
+  .folder-style-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 4px 0;
+  }
+  .folder-style-name {
+    flex: auto;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .folder-style-select {
+    flex: none;
+    height: 30px;
+    padding: 0 8px;
+    font-size: 12px;
+    color: var(--color-font);
+    background-color: var(--color-primary-background);
+    border: 1px solid var(--color-primary-alpha-700);
+    border-radius: 6px;
+    outline: none;
   }
 </style>

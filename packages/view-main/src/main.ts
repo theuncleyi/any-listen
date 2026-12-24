@@ -9,8 +9,11 @@ import './app.less'
 import { initNotify } from './components/apis/notify'
 import { initTooltips } from './components/apis/tooltips/global'
 import { connectIPC, registerModules } from './modules'
+import { installErrorCollectors } from './modules/diagnostics/errors'
 import { initIpcDesktopLyric } from './shared/ipcLyric/init'
 import { initWorkers } from './worker'
+
+installErrorCollectors()
 
 // import './components/base/VirtualizedList'
 void initWorkers()
@@ -35,8 +38,8 @@ if (import.meta.env.VITE_IS_WEB && 'serviceWorker' in navigator && location.prot
     window.dispatchEvent(new Event('anylisten-update-ready'))
   })
   window.addEventListener('load', () => {
-    // ?v=2：旧 sw.js 曾被 CDN 按 immutable 长缓存，换 URL 才能让浏览器真正拿到新版 SW；
+    // ?v=<SW 内容 hash>：CDN 按扩展名长缓存 .js，SW 一改 URL 就变，才能让浏览器真正拿到新版；
     // updateViaCache: 'none' 让之后的 SW 更新检查始终走网络
-    void sw.register('./sw.js?v=2', { updateViaCache: 'none' }).catch(() => {})
+    void sw.register(`./sw.js?v=${__SW_VERSION__}`, { updateViaCache: 'none' }).catch(() => {})
   })
 }

@@ -233,7 +233,10 @@ let prevProgress = {
   currentTime: 0,
 }
 export const getMusicUrl = async (info: AnyListen.IPCMusic.GetMusicUrlInfo): Promise<AnyListen.IPCMusic.MusicUrlInfo> => {
-  let key = `${info.musicInfo.id}_${info.quality}_${info.isRefresh}`
+  // 调用方未指定音质时使用设置里的「播放音质」（128k→standard / 320k→high / flac→super，
+  // 由 loader 扩展按降级链处理，档位不可用时自动回落）
+  const quality = info.quality || settingState.setting['player.playQuality']
+  let key = `${info.musicInfo.id}_${quality}_${info.isRefresh}`
 
   if (getOtherSourcePromises.has(key)) return getOtherSourcePromises.get(key)!
 
@@ -242,7 +245,7 @@ export const getMusicUrl = async (info: AnyListen.IPCMusic.GetMusicUrlInfo): Pro
       timeout = null
       reject(new Error('find music timeout'))
     }, 30_000)
-    getMusicUrlFromRemote(info)
+    getMusicUrlFromRemote({ ...info, quality })
       .then(resolve)
       .catch(reject)
       .finally(() => {

@@ -6,6 +6,7 @@
   import { showNotify } from '@/components/apis/notify'
   import showDownloadFolderModal from '@/components/apis/downloadFolderModal'
   import showBatchDownloadModal from '@/components/apis/batchDownloadModal'
+  import showDiagnosticsModal from '@/components/apis/diagnosticsModal'
   import { getSongsToFolderDefaults, learnFromDownloadList, rememberDownloadFolders } from '@/modules/downloadPrefs'
   import { lyricLines } from '@/modules/lyric/reactive.svelte'
   import { seekTo, skipNext, skipPrev, togglePlay } from '@/modules/player/actions'
@@ -1247,6 +1248,7 @@
         <div class="panel-header">
           <span>{$t('radio__sources_title')}</span>
           <div class="panel-header-actions">
+            <button type="button" class="panel-action" onclick={() => void showDiagnosticsModal()}>诊断</button>
             <button type="button" class="panel-action" disabled={probing} onclick={() => void reprobeSources()}>
               {probing ? $t('radio__sources_probing') : $t('radio__sources_reprobe')}
             </button>

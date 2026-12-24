@@ -9,7 +9,7 @@ import { defaultClientConditions, defineConfig } from 'vite'
 import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
 
 import { createHtmlPlugin } from './build-config/html.plugin.js'
-import { emitServiceWorkerPlugin } from './build-config/emit-sw.js'
+import { emitServiceWorkerPlugin, SW_VERSION } from './build-config/emit-sw.js'
 import svelteConfig, { lessConfig } from './svelte.config.js'
 
 const filename = fileURLToPath(import.meta.url)
@@ -51,6 +51,9 @@ export const buildConfig = (target, port = 9200, ipcScript) => {
         sortablejs: path.join(projectPath, 'node_modules/sortablejs/modular/sortable.core.esm.js'),
       },
       conditions: [...defaultClientConditions],
+    },
+    define: {
+      __SW_VERSION__: JSON.stringify(target == 'web' ? SW_VERSION : 'dev'),
     },
     plugins: [
       svelte(svelteConfig),

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -160,6 +161,9 @@ self.addEventListener('fetch', (event) => {
   }
 })
 `
+
+// SW 内容 hash：注册 URL 带 ?v=<hash>，SW 一改 URL 就变，CDN 长缓存再挡不住更新
+export const SW_VERSION = crypto.createHash('sha1').update(SW_SOURCE).digest('hex').slice(0, 8)
 
 export const emitServiceWorkerPlugin = (outDir) => ({
   name: 'anylisten-emit-sw',

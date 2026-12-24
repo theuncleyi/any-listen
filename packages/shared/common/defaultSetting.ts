@@ -26,7 +26,7 @@ const defaultSetting: AnyListen.AppSetting = {
   'player.preservesPitch': true,
   'player.mediaDeviceId': 'default',
   'player.isMediaDeviceChangedPausePlay': false,
-  'player.isGapless': false,
+  'player.isGapless': true,
   'player.isVolumeNormalize': false,
   'player.skin': 'gold',
   'player.isShowLyricTranslation': false,

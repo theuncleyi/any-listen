@@ -65,6 +65,11 @@ const getFreshProbe = (): ProbeCache | null => {
   if (Date.now() - probeCache.at > PROBE_FRESH) return null
   return probeCache
 }
+// 媒体探测耗时紧贴超时上限（约 8s）的「失败」多半是慢/瞬时超时：kugou 探活耗时 7.9~8.0s 时
+// 会被判死踢出启用源（实测源从 5→4），不该按坏源处理，按边界情况放行/中性对待
+const BORDERLINE_MEDIA_MS = 7000
+const isBorderlineProbe = (probe: ProbeResultItem) =>
+  probe.searchOk && !probe.mediaOk && (probe.mediaMs ?? 0) >= BORDERLINE_MEDIA_MS
 
 // 服务端共享：loader 的 checkSources 会把每个源的检测结果(health.at)写进扩展配置，
 // 所有设备都能读——别人刚测过（30 分钟内）就直接用，不再重复跑 20 秒体检
@@ -137,7 +142,8 @@ const syncSourcesToProbe = async (results: Record<string, ProbeResultItem>) => {
           ? { searchOk: !!own.searchOk, mediaOk: !!own.mediaOk, mediaMs: typeof own.mediaMs === 'number' ? own.mediaMs : undefined }
           : results[platform]
       if (!h) continue
-      if (h.searchOk && h.mediaOk) healthy.push({ id, mediaMs: h.mediaMs ?? 9999 })
+      // 边界超时（搜索正常、取链只是贴着超时上限）按健康保留，排序时靠后，不再误踢
+      if (h.searchOk && (h.mediaOk || isBorderlineProbe(h))) healthy.push({ id, mediaMs: h.mediaMs ?? 9999 })
       else if (h.searchOk) degraded.push({ id, mediaMs: h.mediaMs ?? 9999 })
     }
     // 健康源排序：当前已启用的优先（避免每次探测都换源抖动），同分按取链耗时短的优先
@@ -338,6 +344,7 @@ export const getPlatformHealth = (platform: string): number => {
   const probe = getFreshProbe()?.results[platform]
   if (probe) {
     if (!probe.searchOk) return 0.05
+    if (isBorderlineProbe(probe)) return 0.6
     if (!probe.mediaOk) return 0.1
     return probe.mediaMs != null && probe.mediaMs > 3000 ? 0.75 : 0.95
   }
@@ -355,7 +362,7 @@ export const isPlatformAccepted = (platform: string): boolean => {
   if (!platform) return true
   // 最近一次进电台前的实测结果优先：探测挂了/取不了链的源本次电台直接不用
   const probe = getFreshProbe()?.results[platform]
-  if (probe) return probe.searchOk && probe.mediaOk
+  if (probe) return probe.searchOk && (probe.mediaOk || isBorderlineProbe(probe))
   const entry = getEntry(platform)
   if (!entry) return true
   if (entry.ok + entry.fail < MIN_SAMPLES) return true

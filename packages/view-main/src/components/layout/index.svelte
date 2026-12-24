@@ -1,10 +1,9 @@
 <script lang="ts">
+  import type { Component } from 'svelte'
   import Aside from '@/components/layout/Aside/index.svelte'
   import Header from '@/components/layout/Header/index.svelte'
   import Main from '@/components/layout/Main.svelte'
   import PlayBar from '@/components/layout/PlayBar/index.svelte'
-  import PlayDetail from '@/components/layout/PlayDetail/index.svelte'
-  import RadioPage from '@/components/layout/RadioPage/index.svelte'
   import RadioFab from '@/components/common/RadioFab.svelte'
   import DownloadToast from '@/components/common/DownloadToast.svelte'
   import UpdateToast from '@/components/common/UpdateToast.svelte'
@@ -15,6 +14,24 @@
   import { radioState } from '@/modules/radio/state.svelte'
   import { homeState } from '@/modules/home/state.svelte'
   import { location, query } from '@/plugins/routes'
+
+  // 电台页与播放详情页体积大且非首屏必需：用到时再按需加载
+  let RadioPage = $state.raw<Component | null>(null)
+  let PlayDetail = $state.raw<Component | null>(null)
+  $effect(() => {
+    if (radioState.open && !RadioPage) {
+      void import('@/components/layout/RadioPage/index.svelte').then((m) => {
+        RadioPage = m.default
+      })
+    }
+  })
+  $effect(() => {
+    if ($isShowPlayDetail && !PlayDetail) {
+      void import('@/components/layout/PlayDetail/index.svelte').then((m) => {
+        PlayDetail = m.default
+      })
+    }
+  })
 
   $effect(() => {
     void $location
@@ -52,8 +69,12 @@
 {#if !radioState.active && !($location === '/' && !homeState.showPlayerBar)}
   <PlayBar />
 {/if}
-<PlayDetail />
-<RadioPage />
+{#if PlayDetail}
+  <PlayDetail />
+{/if}
+{#if RadioPage}
+  <RadioPage />
+{/if}
 <RadioFab />
 <DownloadToast />
 <UpdateToast />
