@@ -16,14 +16,15 @@ const loadSortable = async () => {
 
 export type OnUpdate = (parentId: string | undefined, id: string, toTargetId: string | undefined, position: number) => void
 
-export const sortable = (options: { onupdate: OnUpdate; filter?: string; activeElement?: string }) => {
-  const { onupdate, filter, activeElement: active } = options
+export const sortable = (options: { onupdate: OnUpdate; filter?: string; activeElement?: string; touchDelay?: number }) => {
+  const { onupdate, filter, activeElement: active, touchDelay = 420 } = options
   let unmounted = false
   return (dom: HTMLElement) => {
     let activeElement = active ? document.querySelector(`.${active}`)! : null
     // console.log(dom)
     let sortable: Sortable | null = null
     let isEnabled = false
+    const touchMode = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
 
     const enableSortable = async () => {
       if (!sortable) {
@@ -32,7 +33,16 @@ export const sortable = (options: { onupdate: OnUpdate; filter?: string; activeE
         // eslint-disable-next-line require-atomic-updates
         sortable = Sortable.create(dom, {
           animation: 150,
-          disabled: true,
+          disabled: !touchMode,
+          ...(touchMode
+            ? {
+                // 触屏：长按后拖动排序（先长按再拖，正常滑动不受影响）
+                delay: touchDelay,
+                delayOnTouchOnly: true,
+                touchStartThreshold: 6,
+                fallbackOnBody: true,
+              }
+            : {}),
           // forceFallback: false,
           // group: 'nested',
           // fallbackOnBody: true,
@@ -67,9 +77,19 @@ export const sortable = (options: { onupdate: OnUpdate; filter?: string; activeE
           },
         })
       }
+      if (touchMode) return
       if (!isEnabled) return
       sortable.option('disabled', false)
       console.log('sortable enabled')
+    }
+
+    if (touchMode) {
+      void enableSortable()
+      return () => {
+        unmounted = true
+        sortable?.destroy()
+        sortable = null
+      }
     }
 
     const unsub = keyboardEvent.on('mod_down', (evt) => {

@@ -42,9 +42,8 @@
 
   export const show = (list: AnyListen.Music.MusicInfoOnline[]) => {
     songs = list
-    const initial: Record<string, boolean> = {}
-    for (const song of list) initial[song.id] = true
-    checked = initial
+    // 默认全不选，由用户主动勾选
+    checked = {}
     visible = true
     return new Promise<AnyListen.Music.MusicInfoOnline[]>((resolve, reject) => {
       promise = [resolve, reject]

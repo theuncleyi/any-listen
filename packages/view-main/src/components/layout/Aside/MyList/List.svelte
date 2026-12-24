@@ -1,6 +1,7 @@
 <script lang="ts">
   import ListItem from './ListItem.svelte'
   import Menu from './Menu.svelte'
+  import SvgIcon from '@/components/base/SvgIcon.svelte'
   import { useListItemHeight } from '@/modules/app/reactive.svelte'
   import type { Position } from '@/components/base/Menu.svelte'
   import { getAllList } from '@/modules/musicLibrary/store/actions'
@@ -28,6 +29,13 @@
 
   const showMenu = (item: AnyListen.List.MyListInfo | null, position: Position) => {
     menu.show(item, position)
+  }
+  const openItemMenu = (item: AnyListen.List.MyListInfo, index: number, event: MouseEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    activeKey = `user:${index}`
+    showMenu(item, { x: rect.right + window.scrollX, y: rect.bottom + window.scrollY + 4 })
   }
 </script>
 
@@ -67,6 +75,7 @@
           </li>
         {/each}
       </ul>
+      <div class="section-title">我的列表</div>
       <ul
         class="list-group"
         {@attach sortable({
@@ -78,7 +87,7 @@
         })}
       >
         {#each lists as item, index (item.id)}
-          <li class="list-item draggable-item" data-id={item.id}>
+          <li class="list-item draggable-item user-list-item" data-id={item.id}>
             <ListItem
               listInfo={item}
               active={activeKey === `user:${index}`}
@@ -91,6 +100,15 @@
                 showMenu(item, { x: event.pageX, y: event.pageY })
               }}
             />
+            <button
+              type="button"
+              class="item-more"
+              aria-label="更多"
+              data-ignore-tip
+              onclick={(event) => openItemMenu(item, index, event)}
+            >
+              <SvgIcon name="more" />
+            </button>
           </li>
         {/each}
       </ul>
@@ -129,6 +147,33 @@
   .list-item {
     padding: 0 6px;
     -webkit-user-drag: revert-layer;
+  }
+  .user-list-item {
+    position: relative;
+    padding-right: 26px;
+  }
+  .item-more {
+    position: absolute;
+    top: 50%;
+    right: 2px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 30px;
+    padding: 0;
+    font-size: 14px;
+    color: var(--color-font-label);
+    cursor: pointer;
+    background: none;
+    border: none;
+    border-radius: @radius-border;
+    opacity: 0.55;
+    transform: translateY(-50%);
+    &:active {
+      opacity: 1;
+      background-color: var(--color-primary-background-hover);
+    }
   }
   .tip {
     align-items: center;

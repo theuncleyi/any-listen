@@ -128,4 +128,10 @@
       min-width: 70px;
     }
   }
+  @media (max-width: 900px) {
+    .main {
+      box-sizing: border-box;
+      width: 100%;
+    }
+  }
 </style>

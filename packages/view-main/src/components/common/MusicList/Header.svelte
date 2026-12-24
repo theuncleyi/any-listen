@@ -77,7 +77,7 @@
         </Btn>
         {#if listinfo.id === LIST_IDS.LOVE}
           <Btn disabled={!musiccount || disabled} icontext onclick={() => void downloadAndRemoveLoveMusic()}>
-            <SvgIcon name="download" />
+            <SvgIcon name="download-tray" />
             {$t('love_download__button')}
           </Btn>
         {/if}
@@ -251,20 +251,36 @@
 
     .control-btns {
       grid-column: 1 / -1;
-      flex-flow: row wrap;
-      gap: 8px;
+      flex-flow: row nowrap;
+      gap: 6px;
       margin-top: 0;
 
       .btns {
         flex: 1 1 auto;
-        flex-flow: row wrap;
+        flex-flow: row nowrap;
         gap: 6px;
         min-width: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+        &::-webkit-scrollbar {
+          display: none;
+        }
       }
 
       :global(.btn) {
-        padding: 7px 10px;
-        font-size: 13px;
+        flex: 1 1 auto;
+        min-width: 0;
+        padding: 7px 5px;
+        font-size: 12px;
+        white-space: nowrap;
+        &:not(.icon) {
+          gap: 3px;
+        }
+      }
+      :global(.btn > .svg-icon) {
+        flex: none;
+        width: 1.05em;
+        height: 1.05em;
       }
       :global(.btn.icon) {
         --size: 30px;

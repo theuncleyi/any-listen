@@ -3,7 +3,6 @@
   import { link, location, query } from '@/plugins/routes'
   import { t } from '@/plugins/i18n'
   import { LIST_IDS } from '@any-listen/common/constants'
-  import { defaultLists } from '@/modules/musicLibrary/reactive.svelte'
   import { useExtensionError, useExtensionNewVersionNum } from '@/modules/extension/reactive.svelte'
   import { useOnlineResourceAvailable } from '@/views/Online/shared.svelte'
   import { toOnlineSearch } from '@/modules/resource/actions'
@@ -13,7 +12,6 @@
 
   const newExtVerNum = useExtensionNewVersionNum()
   const extensionError = useExtensionError()
-  const loveSongCount = $derived($defaultLists.find((item) => item.id === LIST_IDS.LOVE)?.meta.songCount ?? 0)
 
   let onlineResourceAvailable = useOnlineResourceAvailable()
 
@@ -80,7 +78,6 @@
         icon: '#icon-love',
         iconSize: '0 0 24 24',
         enable: true,
-        badgeNum: loveSongCount || undefined,
       },
       {
         to: '/stats',

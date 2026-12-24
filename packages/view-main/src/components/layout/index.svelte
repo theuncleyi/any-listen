@@ -8,6 +8,7 @@
   import DownloadToast from '@/components/common/DownloadToast.svelte'
   import UpdateToast from '@/components/common/UpdateToast.svelte'
   import AudioRecoveryToast from '@/components/common/AudioRecoveryToast.svelte'
+  import LyricZen from '@/components/layout/PlayDetail/LyricZen/index.svelte'
   import { asideDrawer } from '@/modules/app/drawer.svelte'
   import { playing } from '@/modules/player/reactive.svelte'
   import { isShowPlayDetail } from '@/modules/playDetail/reactive.svelte'
@@ -75,6 +76,7 @@
 {#if RadioPage}
   <RadioPage />
 {/if}
+<LyricZen />
 <RadioFab />
 <DownloadToast />
 <UpdateToast />

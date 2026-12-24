@@ -813,6 +813,17 @@
         <span></span>
       {/if}
       <div class="topbar-right">
+        <button
+          type="button"
+          class="zen-btn"
+          aria-label="纯享歌词"
+          title="纯享歌词"
+          onclick={() => {
+            window.dispatchEvent(new Event('anylisten-lyric-zen-open'))
+          }}
+        >
+          <SvgIcon name="lrc_on" />
+        </button>
         <button type="button" class="exit-btn" onclick={exitRadio}>{$t('radio__exit')}</button>
       </div>
     </div>
@@ -1772,6 +1783,25 @@
       color: var(--color-font);
     }
   }
+  .zen-btn {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    font-size: 15px;
+    color: var(--color-font-label);
+    cursor: pointer;
+    background: transparent;
+    border: none;
+    border-radius: 50%;
+    &:active {
+      color: var(--color-font);
+      background-color: var(--color-primary-background-hover);
+    }
+  }
 
   .seed-header {
     display: flex;
@@ -2471,6 +2501,7 @@
     gap: 6px;
   }
   .back-btn,
+  .zen-btn,
   .exit-btn {
     display: inline-flex;
     align-items: center;
@@ -2494,6 +2525,11 @@
     width: 34px;
     padding: 0;
     font-size: 17px;
+  }
+  .zen-btn {
+    width: 34px;
+    padding: 0;
+    font-size: 16px;
   }
   .exit-btn {
     padding: 0 14px;

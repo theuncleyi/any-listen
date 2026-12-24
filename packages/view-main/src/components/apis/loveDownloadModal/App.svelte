@@ -1,9 +1,11 @@
 <script lang="ts">
   import Modal from '@/components/material/Modal.svelte'
   import Btn from '@/components/base/Btn.svelte'
+  import SvgIcon from '@/components/base/SvgIcon.svelte'
   import SourceList from '@/components/common/MusicList/List/components/MusicToggleModal/SourceList.svelte'
   import { verticalScrollbar } from '@/shared/compositions/verticalScrollbar.svelte'
   import { t } from '@/plugins/i18n'
+  import { extI18n } from '@/modules/extension/i18n'
   import { getSourceId, useResourceList } from '@/views/Online/shared.svelte'
   import { search } from '@/modules/resource/search/music/actions'
   import { buildSourceLabel } from '@any-listen/common/tools'
@@ -38,11 +40,19 @@
   let selected = $state.raw<AnyListen.Music.MusicInfoOnline | null>(null)
   let loading = $state(false)
   let isError = $state(false)
+  let sourcePanelOpen = $state(false)
   let searchId = ''
   let promise: [(music: AnyListen.Music.MusicInfoOnline | null) => void, (error: Error) => void] | null = null
 
   const list = $derived(lists[activeSource] ?? [])
   const noItemLabel = $derived(loading ? $t('list_loading') : isError ? $t('list_error') : $t('no_item'))
+  const activeSourceName = $derived.by(() => {
+    const source = sourceList.find((item) => item.sId === activeSource)
+    return source ? extI18n.t(source.extensionId, source.name) : ''
+  })
+  const toggleSourcePanel = () => {
+    sourcePanelOpen = !sourcePanelOpen
+  }
 
   const getQualityLabel = (item: AnyListen.Music.MusicInfoOnline) => buildSourceLabel(item)[1] ?? ''
 
@@ -149,6 +159,7 @@
       selected = null
       isError = false
       loading = false
+      sourcePanelOpen = false
       return
     }
     activeSource ||= sourceList[0]?.sId ?? ''
@@ -203,9 +214,37 @@
         <div class="target-line">
           <span class="target-name">{target.name}</span>
           <span class="target-singer">{target.singer}</span>
+          <button
+            type="button"
+            class="source-toggle"
+            class:open={sourcePanelOpen}
+            aria-expanded={sourcePanelOpen}
+            aria-label="切换音源"
+            onclick={toggleSourcePanel}
+          >
+            <span class="source-toggle-label">音源 · {activeSourceName}</span>
+            <SvgIcon name="angle-right-solid" />
+          </button>
         </div>
-        <div class="body">
-          <SourceList list={sourceList} active={activeSource} onchange={handleSourceChange} />
+        <div
+          class="body"
+          role="presentation"
+          onclick={() => {
+            if (sourcePanelOpen) sourcePanelOpen = false
+          }}
+        >
+          {#if sourcePanelOpen}
+            <div class="source-pop">
+              <SourceList
+                list={sourceList}
+                active={activeSource}
+                onchange={(source) => {
+                  handleSourceChange(source)
+                  sourcePanelOpen = false
+                }}
+              />
+            </div>
+          {/if}
 
           <div class="scroll list" {@attach verticalScrollbar({ offset: '0', autoHide: false })}>
             {#if list.length}
@@ -315,22 +354,96 @@
     overflow: hidden;
   }
   .target-name {
+    flex: 0 1 auto;
+    min-width: 0;
     font-size: 13px;
     font-weight: 600;
     color: var(--color-font);
     .mixin-ellipsis-1();
   }
   .target-singer {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
     font-size: 12px;
     color: var(--color-font-label);
+    .mixin-ellipsis-1();
+  }
+  .source-toggle {
+    display: inline-flex;
+    flex: none;
+    gap: 1px;
+    align-items: center;
+    max-width: 42%;
+    padding: 2px 2px;
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--color-font-label);
+    cursor: pointer;
+    background: none;
+    border: none;
+    opacity: 0.75;
+
+    &:active,
+    &.open {
+      color: var(--color-primary);
+      opacity: 1;
+    }
+
+    :global(.svg-icon) {
+      flex: none;
+      width: 0.85em;
+      height: 0.85em;
+      font-size: 10px;
+      transform: rotate(90deg);
+      transition: transform 0.2s ease;
+    }
+
+    &.open :global(.svg-icon) {
+      transform: rotate(-90deg);
+    }
+  }
+  .source-toggle-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .body {
+    position: relative;
     display: flex;
     flex: auto;
     gap: 10px;
     min-height: 0;
+  }
+
+  .source-pop {
+    position: absolute;
+    top: 0;
+    right: 8px;
+    z-index: 5;
+    display: flex;
+    width: 190px;
+    max-width: 62%;
+    max-height: 50vh;
+    overflow: hidden;
+    background-color: var(--color-content-background);
+    border: 1px solid var(--color-primary-alpha-700);
+    border-radius: @radius-border;
+    box-shadow: 0 8px 22px rgb(0 0 0 / 30%);
+
+    :global(.source-list) {
+      flex: auto;
+      width: 100%;
+      min-width: 0;
+      max-width: none;
+      max-height: 50vh;
+      border-radius: 0;
+    }
+
+    :global(.source-content) {
+      max-height: 50vh;
+    }
   }
 
   .list {
@@ -471,6 +584,12 @@
     .footer-btns {
       display: flex;
       gap: 8px;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .match-tag {
+      display: none;
     }
   }
 </style>
