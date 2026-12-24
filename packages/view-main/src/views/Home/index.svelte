@@ -79,17 +79,17 @@
       </div>
     </section>
   {/if}
+  {#if sList.length}
+    <Source
+      chips
+      list={sList}
+      active={activeSource?.sId}
+      onchange={(source) => {
+        activeSId = source.sId
+      }}
+    />
+  {/if}
   <div class="home-main">
-    {#if sList.length}
-      <Source
-        list={sList}
-        active={activeSource?.sId}
-        collapsible
-        onchange={(source) => {
-          activeSId = source.sId
-        }}
-      />
-    {/if}
     {#if activeSource}
       <TopSongsList source={activeSource} />
     {/if}
@@ -186,7 +186,6 @@
     white-space: nowrap;
   }
   .home-main {
-    position: relative;
     display: flex;
     flex: auto;
     flex-flow: row nowrap;

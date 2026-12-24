@@ -63,6 +63,9 @@ let probingPromise: Promise<void> | null = null
 const getFreshProbe = (): ProbeCache | null => {
   if (!probeCache) return null
   if (Date.now() - probeCache.at > PROBE_FRESH) return null
+  // 整轮探活全失败（所有源 searchOk=false）多半是探活和搜索/预检抢插件上下文造成的假阴性：
+  // 按无效处理，否则会把所有平台判成不可用、候选池全被筛空（电台退化成慢路径+没歌）
+  if (!Object.values(probeCache.results).some((r) => r.searchOk)) return null
   return probeCache
 }
 // 媒体探测耗时紧贴超时上限（约 8s）的「失败」多半是慢/瞬时超时：kugou 探活耗时 7.9~8.0s 时
@@ -142,8 +145,8 @@ const syncSourcesToProbe = async (results: Record<string, ProbeResultItem>) => {
           ? { searchOk: !!own.searchOk, mediaOk: !!own.mediaOk, mediaMs: typeof own.mediaMs === 'number' ? own.mediaMs : undefined }
           : results[platform]
       if (!h) continue
-      // 边界超时（搜索正常、取链只是贴着超时上限）按健康保留，排序时靠后，不再误踢
-      if (h.searchOk && (h.mediaOk || isBorderlineProbe(h))) healthy.push({ id, mediaMs: h.mediaMs ?? 9999 })
+      // 边界超时（搜索正常、取链只是贴着超时上限）且历史健康度过的按健康保留，排序时靠后，不再误踢
+      if (h.searchOk && (h.mediaOk || borderlineAccepted(h, platform))) healthy.push({ id, mediaMs: h.mediaMs ?? 9999 })
       else if (h.searchOk) degraded.push({ id, mediaMs: h.mediaMs ?? 9999 })
     }
     // 健康源排序：当前已启用的优先（避免每次探测都换源抖动），同分按取链耗时短的优先
@@ -178,6 +181,10 @@ const syncSourcesToProbe = async (results: Record<string, ProbeResultItem>) => {
 
 const cacheProbeResults = (results: Record<string, ProbeResultItem>) => {
   if (!Object.keys(results).length) return
+  if (!Object.values(results).some((r) => r.searchOk)) {
+    console.warn('[radio] ignore invalid probe results (all sources search failed)')
+    return
+  }
   probeCache = { at: Date.now(), results }
   try {
     localStorage.setItem(PROBE_STORAGE_KEY, JSON.stringify(probeCache))
@@ -248,12 +255,16 @@ export const ensureRadioSourceProbe = async (): Promise<void> => {
   if (probeCache && Date.now() - probeCache.at < PROBE_MAX_AGE) return
   const shared = await readConfigHealth()
   if (shared) {
-    // 共享体检结果即使超过 30 分钟也先拿来用（旧结果也比没有好），过期的话安排后台重新探
-    cacheProbeResults(shared.results)
-    void syncSourcesToProbe(shared.results)
-    if (shared.fresh) return
-    scheduleBackgroundProbe(20_000)
-    return
+    const usable = Object.values(shared.results).some((r) => r.searchOk)
+    if (usable) {
+      // 共享体检结果即使超过 30 分钟也先拿来用（旧结果也比没有好），过期的话安排后台重新探
+      cacheProbeResults(shared.results)
+      void syncSourcesToProbe(shared.results)
+      if (shared.fresh) return
+      scheduleBackgroundProbe(20_000)
+      return
+    }
+    // 共享体检结果全失败（无效探活，多半是并发抢上下文导致的假阴性）：当成没有，直接重测
   }
   if (probingPromise) {
     await withTimeout(probingPromise, PROBE_BLOCK_REUSE)
@@ -338,19 +349,32 @@ export const recordPlatformResult = (platform: string, ok: boolean, triggerRepro
 }
 
 /** 0~1，拉普拉斯平滑；无记录给 0.5 中性分（先允许尝试，试过才知道现在好不好） */
+// 历史健康度（不含探活结果）：边界放行只给历史上真成功过的平台（如偶尔慢到 7.9s 的 kugou），
+// 一直失败的源（如 streetvoice 每次都取链超时）不能靠「边界」混进来
+const historyHealth = (platform: string): number => {
+  const entry = getEntry(platform)
+  if (!entry) return 0.5
+  return (entry.ok + 1) / (entry.ok + entry.fail + 2)
+}
+const borderlineAccepted = (probe: ProbeResultItem, platform: string): boolean => {
+  if (!isBorderlineProbe(probe)) return false
+  // 必须有成功记录历史才按「偶发慢超时」放行；全新设备没有任何记录时按失败处理（streetvoice 这类每次都超时的不能混进来）
+  const entry = getEntry(platform)
+  if (!entry) return false
+  return (entry.ok + 1) / (entry.ok + entry.fail + 2) > 0.5
+}
+
 export const getPlatformHealth = (platform: string): number => {
   if (!platform) return 0.5
   // 最近一次进电台前的实测结果优先
   const probe = getFreshProbe()?.results[platform]
   if (probe) {
     if (!probe.searchOk) return 0.05
-    if (isBorderlineProbe(probe)) return 0.6
+    if (borderlineAccepted(probe, platform)) return 0.6
     if (!probe.mediaOk) return 0.1
     return probe.mediaMs != null && probe.mediaMs > 3000 ? 0.75 : 0.95
   }
-  const entry = getEntry(platform)
-  if (!entry) return 0.5
-  return (entry.ok + 1) / (entry.ok + entry.fail + 2)
+  return historyHealth(platform)
 }
 
 /**
@@ -362,7 +386,7 @@ export const isPlatformAccepted = (platform: string): boolean => {
   if (!platform) return true
   // 最近一次进电台前的实测结果优先：探测挂了/取不了链的源本次电台直接不用
   const probe = getFreshProbe()?.results[platform]
-  if (probe) return probe.searchOk && (probe.mediaOk || isBorderlineProbe(probe))
+  if (probe) return probe.searchOk && (probe.mediaOk || borderlineAccepted(probe, platform))
   const entry = getEntry(platform)
   if (!entry) return true
   if (entry.ok + entry.fail < MIN_SAMPLES) return true

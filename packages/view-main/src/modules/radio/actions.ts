@@ -1629,7 +1629,7 @@ const searchOnlineSongs = async (queries: RadioQuery[]): Promise<RadioQueryResul
   })
 }
 
-const POOL_MAX_PER_SINGER = 4
+const POOL_MAX_PER_SINGER = 8
 const POOL_MAX_PER_TITLE = 4
 const collectOnlineCandidates = (
   results: AnyListen.Music.MusicInfoOnline[],
@@ -2109,9 +2109,11 @@ const savePreflightCache = () => {
 // 预检结果上云共享（跨设备复用）：loader 扩展配置 key radioPreflightCloud
 const PREFLIGHT_CLOUD_KEY = 'radioPreflightCloud2'
 let preflightCloudLoaded = false
+let preflightCloudLoadedAt = 0
 let preflightCloudLoading: Promise<void> | null = null
 const loadPreflightCloud = (): Promise<void> => {
-  if (preflightCloudLoaded) return Promise.resolve()
+  // 5 分钟内不重复拉取；之后允许再同步一次，拿到其它设备新预检出来的可播歌
+  if (preflightCloudLoaded && Date.now() - preflightCloudLoadedAt < 5 * 60 * 1000) return Promise.resolve()
   if (preflightCloudLoading) return preflightCloudLoading
   preflightCloudLoading = (async () => {
     try {
@@ -2131,6 +2133,7 @@ const loadPreflightCloud = (): Promise<void> => {
       }
     } catch {}
     preflightCloudLoaded = true
+    preflightCloudLoadedAt = Date.now()
     preflightCloudLoading = null
   })()
   return preflightCloudLoading
@@ -2256,7 +2259,10 @@ const preflightFastBatch = async (
   const accepted: AnyListen.Music.MusicInfo[] = []
   const acceptedIds = new Set<string>()
   const CHUNK = 4
+  // 总预算 5 秒：缓存没命中时不再一轮轮等满 2.5s×6 批（15s），超时先返回让上层走未验证兜底立即开播
+  const deadline = Date.now() + 5000
   for (let i = 0; i < ordered.length && accepted.length < want; i += CHUNK) {
+    if (i > 0 && Date.now() > deadline) break
     const chunk = ordered.slice(i, i + CHUNK)
     await new Promise<void>((resolve) => {
       let finished = false
@@ -2355,7 +2361,11 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
   // 超快通道（非心动模式）：本地候选池足够 → 不等曲库/探源/搜索，直接用池子并发预检出一批可播的歌（秒开），
   // 曲库数据、探源、反馈上云、搜索全部放后台补齐
   if (!clues) {
-    const localPool = loadLocalCandidatePool(32)
+    let localPool = loadLocalCandidatePool(32)
+    if (localPool.length < 6) {
+      // 本机候选池为空/过期时用云端共享候选池兜底（另一台设备预热过 / 本机刚启动还没预热完）
+      localPool = await loadCandidatePool(32).catch(() => [])
+    }
     if (localPool.length >= 6) {
       const seen = new Set<string>()
       const poolSongs: AnyListen.Music.MusicInfo[] = []
@@ -2364,9 +2374,25 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
         if (seen.has(key)) continue
         seen.add(key)
         poolSongs.push(song)
-        if (poolSongs.length >= 24) break
+        if (poolSongs.length >= 32) break
       }
       if (poolSongs.length >= 6) {
+        // 池内已知可播（预检缓存 ok）的歌太少时，等一下云端预检缓存（另一台设备预热的结果）再排
+        const luckyInPool = () => {
+          const now = Date.now()
+          return poolSongs.filter((song) => {
+            const entry = preflightCache[song.id]
+            return !!entry && entry.ok && now - entry.at < PREFLIGHT_CACHE_TTL
+          }).length
+        }
+        if (luckyInPool() < Math.min(4, poolSongs.length)) {
+          await Promise.race([
+            loadPreflightCloud().catch(() => {}),
+            new Promise<void>((resolve) => {
+              setTimeout(resolve, 900)
+            }),
+          ])
+        }
         const fastData = radioDataCache?.data ?? EMPTY_RADIO_DATA
         const poolStreams = new Map<string, AnyListen.Music.MusicInfo[]>()
         for (const song of poolSongs) {
@@ -2391,7 +2417,8 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
           return getPlatformHealth(getSongPlatform(b)) - getPlatformHealth(getSongPlatform(a))
         })
         const trackerFast = createQueueTracker()
-        let preFast = await preflightFastBatch(fastOrder, 2, trackerFast)
+        // 预检缓存命中时是瞬时的：一次凑 4 首，开播瞬间待播就有货（缓存命不中时 5s 预算后走兜底）
+        let preFast = await preflightFastBatch(fastOrder, 4, trackerFast)
         if (!preFast.accepted.length && fastOrder.length) {
           // 兜底：超时全没测出来时先用池子靠前且不违反歌手/歌名规则的歌开播（后台继续预检补队列）
           const trackerFb = createQueueTracker()
@@ -2577,35 +2604,9 @@ const fillRadioQueueBackground = async (
   if (want <= 0 || !remainder.length) return
   try {
     const tracker = createQueueTracker(playerState.playList)
-    const accepted: AnyListen.Music.MusicInfo[] = []
-    const ruleRejected: AnyListen.Music.MusicInfo[] = []
-    const CHUNK = 4
-    for (let i = 0; i < remainder.length && accepted.length < want; i += CHUNK) {
-      if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
-      const chunk = remainder.slice(i, i + CHUNK)
-      const checks = await Promise.all(chunk.map(preflightMusicUrl))
-      for (let j = 0; j < chunk.length; j++) {
-        if (!checks[j]) continue
-        const song = chunk[j]
-        if (!trackerAllows(tracker, song, tracker.nextIdx)) {
-          ruleRejected.push(song)
-          continue
-        }
-        acceptIntoTracker(tracker, song, tracker.nextIdx)
-        tracker.nextIdx++
-        accepted.push(song)
-        if (accepted.length >= want) break
-      }
-    }
-    if (accepted.length < want && ruleRejected.length) {
-      for (const song of ruleRejected) {
-        if (accepted.length >= want) break
-        if (!trackerAllowsLoose(tracker, song, tracker.nextIdx)) continue
-        acceptIntoTracker(tracker, song, tracker.nextIdx)
-        tracker.nextIdx++
-        accepted.push(song)
-      }
-    }
+    // 复用滑动窗口预检（谁先出结果先看谁 + 宽松补位），不再串行等整批 Promise.all
+    const pre = await preflightPlayableBatch(remainder, want, tracker)
+    const accepted = pre.accepted
     if (!accepted.length) return
     await withRadioAppendLock(async () => {
       if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
@@ -3167,14 +3168,59 @@ export const warmupRadio = async () => {
         }
       } catch {}
     })()
-    // 源探活放后台：顺带让探活失败被踢掉的音源每隔一段时间自动重测恢复
-    void ensureRadioSourceProbe()
     // 后台标签页不做重活（搜索/预检），避免手机端浪费流量电量
     if (typeof document !== 'undefined' && document.hidden) return
     if (Date.now() - lastRadioWarmAt < 8 * 60 * 1000) return
     radioWarming = true
     lastRadioWarmAt = Date.now()
     try {
+      // 探活先就绪（本机缓存/服务端共享）：探活缺失时平台过滤失效，不可播的源
+      // （如 streetvoice）会灌满候选池 → 预检全失败 → 快速通道又退化成没歌。
+      // 预热在后台，最多等 9 秒（ensure 内部最多阻塞 8s）
+      await Promise.race([
+        ensureRadioSourceProbe(),
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 9000)
+        }),
+      ])
+      const now = Date.now()
+      const cachedPool = loadLocalCandidatePool(32)
+      let cachedOk = 0
+      for (const song of cachedPool) {
+        const entry = preflightCache[song.id]
+        if (entry?.ok && now - entry.at < PREFLIGHT_CACHE_TTL) cachedOk++
+      }
+      const rawPoolCount = (() => {
+        try {
+          const payload = JSON.parse(localStorage.getItem('radioCandidatePool') ?? '{}') as { songs?: unknown[] }
+          return Array.isArray(payload.songs) ? payload.songs.length : 0
+        } catch {
+          return 0
+        }
+      })()
+      const poolAgeMs = (() => {
+        try {
+          const payload = JSON.parse(localStorage.getItem('radioCandidatePool') ?? '{}') as { at?: number }
+          return typeof payload.at === 'number' ? now - payload.at : Infinity
+        } catch {
+          return Infinity
+        }
+      })()
+      if (cachedPool.length >= 6 && cachedOk >= 6 && poolAgeMs < 20 * 60 * 1000) {
+        // 池子新鲜且已有足够可播缓存：不重建（重建会把已预检好的歌全换成没预检的新歌，
+        // 快速通道随即失效），只给还没预检过的池内歌曲补齐预检
+        if (cachedPool.length !== rawPoolCount) {
+          // 探活过滤把不可播平台的歌剔掉了：把干净的池写回去（本地+云端）
+          saveCandidatePool(cachedPool)
+        }
+        const missing = cachedPool.filter((song) => {
+          const entry = preflightCache[song.id]
+          return !entry || now - entry.at >= PREFLIGHT_CACHE_TTL
+        })
+        if (missing.length) await warmPoolPreflight(missing.slice(0, 12))
+        console.log('[radio] warmup kept pool', cachedPool.length, 'ok', cachedOk)
+        return
+      }
       const data = await collectRadioDataCached()
       if (radioState.active || radioState.building) return
       const queries = await buildSearchQueries(data, null)
