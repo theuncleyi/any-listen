@@ -3,6 +3,7 @@ import { appState, initAppEnv, sendInitedEvent } from '@/app/app'
 
 import { initI18n } from './i18n'
 import { initModules } from './modules'
+import { startRadioEngine } from './modules/radioEngine'
 import { initRenderers } from './renderer'
 import { startCommonWorkers, startExtensionServiceWorker } from './worker'
 
@@ -16,5 +17,6 @@ export const initApp = async () => {
   await initModules()
   await initRenderers()
 
+  startRadioEngine()
   sendInitedEvent()
 }
