@@ -80,7 +80,6 @@
         icon: '#icon-love',
         iconSize: '0 0 24 24',
         enable: true,
-        sub: true,
         badgeNum: loveSongCount || undefined,
       },
       {
@@ -132,10 +131,9 @@
   badgeNum?: number
   waringBadge?: boolean
   hideOnMobile?: boolean
-  sub?: boolean
   onclick?: (e: MouseEvent) => void
 })}
-  <li class="nav-item" class:hide-on-mobile={item.hideOnMobile} class:sub={item.sub} role="presentation">
+  <li class="nav-item" class:hide-on-mobile={item.hideOnMobile} role="presentation">
     <a
       class="link"
       class:active={activePath == item.to}
@@ -202,19 +200,6 @@
   }
   .nav-item {
     position: relative;
-  }
-  .nav-item.sub {
-    .link {
-      padding-top: 6px;
-      padding-bottom: 6px;
-      padding-left: 32px;
-    }
-    .nav-name {
-      font-size: 12px;
-    }
-    .icon > svg {
-      height: 16px;
-    }
   }
   .link {
     display: flex;

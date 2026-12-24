@@ -5,6 +5,7 @@
   import Main from './Main.svelte'
   import { useHidePlayDtail } from './shared/useHidePlayDtail'
   import Footer from './Footer/index.svelte'
+  import LyricZen from './LyricZen/index.svelte'
   import { playDetailState } from '@/modules/playDetail/store/state'
   import { useSettingValue } from '@/modules/setting/reactive.svelte'
   import { tick, untrack } from 'svelte'
@@ -208,6 +209,7 @@
     <Header />
     <Main {introend} />
     <Footer {introend} />
+    <LyricZen />
   </div>
 {/if}
 

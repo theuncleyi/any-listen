@@ -53,6 +53,16 @@
         if (!visible) render = false
       }}
     >
+      <div class="group">
+        <button
+          type="button"
+          class="btn zen-btn"
+          onclick={() => {
+            onHide()
+            window.dispatchEvent(new Event('anylisten-lyric-zen-open'))
+          }}>纯享歌词 · 选句静赏</button
+        >
+      </div>
       <FontSize />
       <LyricOffset />
     </div>

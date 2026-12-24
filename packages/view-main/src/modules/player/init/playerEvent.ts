@@ -154,6 +154,15 @@ export const initPlayerEvent = () => {
         recoveryAttempts = 0
         return
       }
+      // 只在「正常播放中」做卡死/静音检测：切歌取链、缓冲加载时时间轴不走是正常的，
+      // 不能因此软重载（会打断正在连接的新歌）或误报无声提示
+      if (playerState.statusText !== i18n.t('player__playing')) {
+        stallSince = Date.now()
+        stallLastTime = -1
+        silentSamples = 0
+        recoveryAttempts = 0
+        return
+      }
       const time = getCurrentTime()
       const advanced = Math.abs(time - stallLastTime) > 0.05
       if (advanced) {
@@ -162,6 +171,11 @@ export const initPlayerEvent = () => {
       } else if (Date.now() - stallSince > 12000) {
         stallSince = Date.now()
         softReload(time)
+      }
+      // 时间轴没在走（缓冲/卡顿）时不做静音能量判定
+      if (!advanced) {
+        silentSamples = 0
+        return
       }
       if (!isIOS || playerState.volume <= 0 || playerState.volumeMute) return
       // 只有音频真的被路由进 WebAudio 图时，AudioContext 的状态才影响出声。
@@ -196,8 +210,10 @@ export const initPlayerEvent = () => {
             else {
               silentSamples = 0
               recoveryAttempts = 0
+              // 确认有声音了：通知无声提示自动消失
+              window.dispatchEvent(new Event('anylisten-audio-ok'))
             }
-            if (silentSamples >= 3 && advanced) {
+            if (silentSamples >= 3) {
               silentSamples = 0
               triggerRecovery(time)
             }
@@ -224,6 +240,7 @@ export const initPlayerEvent = () => {
           console.log('onPlaying')
           playerEvent.playerPlaying()
           playerEvent.play()
+          window.dispatchEvent(new Event('anylisten-audio-ok'))
         })
       )
       unregistered.add(

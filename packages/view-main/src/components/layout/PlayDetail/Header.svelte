@@ -64,6 +64,20 @@
     {/if}
     <button
       type="button"
+      class="lyric-zen-btn"
+      data-click-hide
+      aria-label="纯享歌词"
+      title="纯享歌词"
+      onclick={() => {
+        window.dispatchEvent(new Event('anylisten-lyric-zen-open'))
+      }}
+    >
+      <svg version="1.1" height="42%" viewBox="0 0 480.29 365.42">
+        <use xlink:href="#icon-lrc_on" />
+      </svg>
+    </button>
+    <button
+      type="button"
       class="hide"
       data-click-hide
       aria-label={$t('play_detail.hide_tip')}

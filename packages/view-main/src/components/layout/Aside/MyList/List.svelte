@@ -1,6 +1,5 @@
 <script lang="ts">
   import ListItem from './ListItem.svelte'
-  import Header from './Header.svelte'
   import Menu from './Menu.svelte'
   import { useListItemHeight } from '@/modules/app/reactive.svelte'
   import type { Position } from '@/components/base/Menu.svelte'
@@ -49,7 +48,7 @@
         showMenu(null, { x: event.pageX, y: event.pageY })
       }}
     >
-      <div class="section-title">分类</div>
+      <div class="section-title">我的分类</div>
       <ul class="list-group">
         {#each classifyLists as item, index (item.id)}
           <li class="list-item default-list" data-id={item.id}>
@@ -68,7 +67,6 @@
           </li>
         {/each}
       </ul>
-      <Header />
       <ul
         class="list-group"
         {@attach sortable({

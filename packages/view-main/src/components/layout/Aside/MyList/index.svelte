@@ -1,11 +1,9 @@
 <script>
-  import Header from './Header.svelte'
   import List from './List.svelte'
   // console.log(params)
 </script>
 
 <div class="container">
-  <Header />
   <List />
 </div>
 
