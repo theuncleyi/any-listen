@@ -48,6 +48,7 @@ import {
 } from './feedback'
 import { loadCandidatePool, loadLocalCandidatePool, saveCandidatePool } from './candidatePool'
 import { mmrOrder } from './similarity'
+import { isCoverJunk, singerMatchesArtist } from './songFilter'
 import { t2s } from './t2s'
 import { getExtensionConfigValues, updateExtensionSettings } from '@/shared/ipc/extension'
 import { ensureRadioSourceProbe, getPlatformHealth, getSongPlatform, isPlatformAccepted, recordPlatformResult } from './platformHealth'
@@ -1201,6 +1202,8 @@ const isUsableOnlineSong = (item: AnyListen.Music.MusicInfoOnline) => {
   if (name.length > 40 || singer.length > 28) return false
   if (/未知|unknown|佚名/i.test(singer)) return false
   if (JUNK_SONG_RXP.test(name) || JUNK_SONG_RXP.test(singer)) return false
+  // 翻唱/现场/伴奏等非原版劣质版本
+  if (isCoverJunk(name, singer)) return false
   // 离谱元数据：链接/文件名后缀类垃圾
   if (WEIRD_META_RXP.test(name) || WEIRD_META_RXP.test(singer)) return false
   const interval = parseIntervalSeconds(item.interval)
@@ -1265,7 +1268,10 @@ const searchOnlineSongs = async (queries: RadioQuery[]): Promise<RadioQueryResul
             const res = await promise
             let list = res.list ?? []
             if (queryTitle) list = list.filter((item) => normalizeTitle(item.name ?? '', item.singer) !== queryTitle)
-            return list.filter(isUsableOnlineSong)
+            list = list.filter(isUsableOnlineSong)
+            // 按歌手名搜索：只留真正是这位歌手的歌，拦掉「歌名/标题擦边」的路人翻唱与同名垃圾
+            if (!query.isTag) list = list.filter((item) => singerMatchesArtist(item.singer, query.text))
+            return list
           })(),
           SEARCH_TASK_WAIT,
           [] as AnyListen.Music.MusicInfoOnline[]

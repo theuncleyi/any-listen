@@ -5,6 +5,7 @@ import { getExtensionConfigValues, updateExtensionSettings } from '@/shared/ipc/
 
 import { isRecentlyPlayed } from './feedback'
 import { getSongPlatform, isPlatformAccepted } from './platformHealth'
+import { isCoverJunk } from './songFilter'
 
 const LOCAL_POOL_KEY = 'radioCandidatePool'
 const CLOUD_POOL_KEY = 'radioCandidateCloud'
@@ -45,6 +46,7 @@ const parsePoolInterval = (interval?: string): number | null => {
 const acceptSong = (song: PoolSong): boolean => {
   const interval = parsePoolInterval(song.interval)
   if (interval != null && interval < MIN_POOL_INTERVAL_SECONDS) return false
+  if (isCoverJunk(song.name, song.singer)) return false
   if (isRecentlyPlayed(song)) return false
   const platform = getSongPlatform(song)
   if (platform && !isPlatformAccepted(platform)) return false

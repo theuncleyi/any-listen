@@ -6,6 +6,7 @@ import { getMusicUrl } from '@/app/modules/music'
 import { getSockets } from '@/modules/ipc/websocket'
 import { musicSearch } from '@any-listen/app/modules/resources'
 import { RADIO_OTHER_EXPLORE_ARTISTS, RADIO_STYLE_POOLS, type RadioStylePool } from '@any-listen/common/radioPools'
+import { isRadioCoverJunk, radioSingerMatchesArtist } from '@any-listen/common/radioQuality'
 import { buildRealPublicPath, VIRTUAL_PROTOCOL } from '@any-listen/common/tools'
 
 const EXTENSION_ID = 'musicfree-source-loader'
@@ -15,7 +16,7 @@ const FEEDBACK_CLOUD_KEY = 'radioFeedbackCloud'
 
 const POOL_MAX = 40
 const POOL_MAX_PER_SINGER = 3
-const POOL_MIN_KEEP = 12
+const POOL_MIN_KEEP = 10
 const POOL_REFRESH_INTERVAL = 10 * 60 * 1000
 const ENGINE_TICK = 60 * 1000
 const CYCLE_INTERVAL = 4 * 60 * 1000
@@ -24,7 +25,7 @@ const PREFLIGHT_TTL = 30 * 60 * 1000
 const PREFLIGHT_FAIL_RETRY = 12 * 60 * 1000
 const PREFLIGHT_CLOUD_MAX = 400
 const PREFLIGHT_BUDGET = 6
-const ARTISTS_PER_REFRESH = 2
+const ARTISTS_PER_REFRESH = 4
 const SEARCH_LIMIT = 40
 const REQUEST_TIMEOUT = 18_000
 const PREFLIGHT_RESOLVE_TIMEOUT = 10_000
@@ -107,6 +108,8 @@ const isUsableSong = (item: PoolSong): boolean => {
   if (name.length > 40 || singer.length > 28) return false
   if (/未知|unknown|佚名/i.test(singer)) return false
   if (JUNK_SONG_RXP.test(name) || JUNK_SONG_RXP.test(singer)) return false
+  // 翻唱/现场/伴奏等非原版劣质版本
+  if (isRadioCoverJunk(name, singer)) return false
   if (WEIRD_META_RXP.test(name) || WEIRD_META_RXP.test(singer)) return false
   const interval = parseIntervalSeconds(item.interval)
   if (interval != null && interval < MIN_INTERVAL_SECONDS) return false
@@ -136,6 +139,8 @@ interface CloudState {
   pool: PoolPayload | null
   preflight: PreflightMap
   styles: Record<string, ScoreEntry>
+  /** 用户反馈里得分较高的歌手（口味清单） */
+  likedSingers: Array<{ name: string; score: number }>
   enabledPluginIds: Set<string> | null
 }
 const collectPluginIds = (value: unknown): string[] =>
@@ -163,19 +168,32 @@ const readCloudState = async (): Promise<CloudState> => {
       }
     }
     const styles: Record<string, ScoreEntry> = {}
-    const rawFeedback = cfg[FEEDBACK_CLOUD_KEY] as { styles?: Record<string, unknown> } | undefined
+    const likedSingers: Array<{ name: string; score: number }> = []
+    const rawFeedback = cfg[FEEDBACK_CLOUD_KEY] as
+      | { styles?: Record<string, unknown>; singers?: Record<string, unknown> }
+      | undefined
     if (rawFeedback?.styles && typeof rawFeedback.styles === 'object') {
       for (const [key, entry] of Object.entries(rawFeedback.styles)) {
         const e = entry as Partial<ScoreEntry> | null
         if (e && typeof e.score === 'number' && typeof e.updatedAt === 'number') styles[key] = { score: e.score, updatedAt: e.updatedAt }
       }
     }
+    if (rawFeedback?.singers && typeof rawFeedback.singers === 'object') {
+      const now = Date.now()
+      for (const [name, entry] of Object.entries(rawFeedback.singers)) {
+        const e = entry as Partial<ScoreEntry> | null
+        if (!e || typeof e.score !== 'number' || typeof e.updatedAt !== 'number') continue
+        const score = decayedScore({ score: e.score, updatedAt: e.updatedAt }, now)
+        if (score > 0.15 && name.trim()) likedSingers.push({ name: name.trim(), score })
+      }
+      likedSingers.sort((a, b) => b.score - a.score)
+    }
     const pluginIds = [...collectPluginIds(cfg.enabledSubscriptionSources), ...collectPluginIds(cfg.enabledPlugins)]
     const enabledPluginIds = pluginIds.length ? new Set(pluginIds) : null
-    return { pool, preflight, styles, enabledPluginIds }
+    return { pool, preflight, styles, likedSingers, enabledPluginIds }
   } catch (err) {
     console.warn('[radio-engine] read config failed', err instanceof Error ? err.message : String(err))
-    return { pool: null, preflight: {}, styles: {}, enabledPluginIds: null }
+    return { pool: null, preflight: {}, styles: {}, likedSingers: [], enabledPluginIds: null }
   }
 }
 const isSongPluginEnabled = (song: PoolSong, enabledPluginIds: Set<string> | null): boolean => {
@@ -211,7 +229,10 @@ const searchArtistSongs = async (source: SearchSource, artist: string): Promise<
       `search timeout: ${artist}`
     )
     const list = res.list ?? []
-    return list.filter((item) => item && item.isLocal !== true && isUsableSong(item)).map(compactSong)
+    // 只留真正是这位歌手的歌：拦掉「歌名擦边」的路人翻唱与同名垃圾
+    return list
+      .filter((item) => item && item.isLocal !== true && isUsableSong(item) && radioSingerMatchesArtist(item.singer, artist))
+      .map(compactSong)
   } catch (err) {
     console.warn('[radio-engine] search failed', artist, err instanceof Error ? err.message : String(err))
     return []
@@ -220,13 +241,29 @@ const searchArtistSongs = async (source: SearchSource, artist: string): Promise<
 
 // 歌手池（与前端同一份）；按反馈云端的曲风得分做轻度加权（懂我），无数据时按基础权重
 const ENGINE_POOLS: RadioStylePool[] = [...RADIO_STYLE_POOLS, { key: 'other', weight: 1.2, artists: RADIO_OTHER_EXPLORE_ARTISTS }]
+const ARTIST_DISPLAY_BY_NORM = new Map<string, string>()
+for (const pool of ENGINE_POOLS) {
+  for (const artist of pool.artists) {
+    ARTIST_DISPLAY_BY_NORM.set(artist.toLowerCase().replace(/\s+/g, ''), artist)
+  }
+}
+// 反馈云端的歌手键是归一化后的（小写、多歌手用 | 连接），转回可搜索的歌手名：
+// 多歌手组合跳过；能在歌手池里匹配到就用原始写法，否则原样可用（中文/英文小写都能搜）
+const toSearchableArtist = (key: string): string | null => {
+  if (!key || key.includes('|')) return null
+  return ARTIST_DISPLAY_BY_NORM.get(key.replace(/\s+/g, '')) ?? key
+}
 let recentArtists: string[] = []
 const decayedScore = (entry: ScoreEntry | undefined, now: number) => {
   if (!entry) return 0
   const factor = Math.pow(0.5, Math.max(0, now - entry.updatedAt) / FEEDBACK_HALF_LIFE)
   return entry.score * factor
 }
-const pickArtists = (count: number, styles: Record<string, ScoreEntry>): string[] => {
+const pickArtists = (
+  count: number,
+  styles: Record<string, ScoreEntry>,
+  likedSingers: Array<{ name: string; score: number }>
+): string[] => {
   const now = Date.now()
   const weighted = ENGINE_POOLS.map((pool) => {
     const score = decayedScore(styles[pool.key], now)
@@ -237,8 +274,22 @@ const pickArtists = (count: number, styles: Record<string, ScoreEntry>): string[
   const totalWeight = weighted.reduce((sum, item) => sum + item.weight, 0)
   const recent = new Set(recentArtists)
   const picked: string[] = []
+  const tasteSingers = likedSingers
+    .map((s) => ({ name: toSearchableArtist(s.name), score: s.score }))
+    .filter((s): s is { name: string; score: number } => !!s.name)
   let guard = 0
   while (picked.length < count && guard++ < 100) {
+    // 偏口味：近一半概率优先从用户反馈里喜欢的歌手中抽（被收藏/听完的歌手）
+    const tastePool = tasteSingers.filter((s) => s.score > 0 && !recent.has(s.name) && !picked.includes(s.name))
+    if (tastePool.length && Math.random() < 0.45) {
+      const total = tastePool.reduce((sum, s) => sum + s.score, 0)
+      let r = Math.random() * total
+      const hit = tastePool.find((s) => (r -= s.score) < 0) ?? tastePool[0]
+      if (hit) {
+        picked.push(hit.name)
+        continue
+      }
+    }
     let r = Math.random() * totalWeight
     const target = weighted.find((item) => (r -= item.weight) < 0) ?? weighted[0]!
     const artist = target.pool.artists[Math.floor(Math.random() * target.pool.artists.length)]
@@ -408,7 +459,7 @@ const runCycle = async () => {
   running = true
   try {
     const source = await findMusicSource()
-    const { pool, preflight, styles, enabledPluginIds } = await readCloudState()
+    const { pool, preflight, styles, likedSingers, enabledPluginIds } = await readCloudState()
     const now = Date.now()
     let songs = (pool?.songs ?? []).filter((song) => isSongPluginEnabled(song, enabledPluginIds))
     const poolAge = pool ? now - pool.at : Infinity
@@ -416,7 +467,8 @@ const runCycle = async () => {
     let refreshedArtists: string[] = []
     let foundCount = 0
     if (source && (poolAge > POOL_REFRESH_INTERVAL || songs.length < POOL_MIN_KEEP)) {
-      const artists = pickArtists(ARTISTS_PER_REFRESH, styles)
+      // 池子偏小（刚启动/刚清过旧残留）时多搜几个歌手，加快铺满
+      const artists = pickArtists(songs.length < POOL_MIN_KEEP + 2 ? 5 : ARTISTS_PER_REFRESH, styles, likedSingers)
       const freshSongs: PoolSong[] = []
       for (const artist of artists) {
         const found = await searchArtistSongs(source, artist)
@@ -426,8 +478,9 @@ const runCycle = async () => {
       refreshedArtists = artists
       recentArtists = [...recentArtists, ...artists].slice(-60)
       foundCount = freshSongs.length
-      if (freshSongs.length || poolAge > POOL_REFRESH_INTERVAL) {
-        const merged = mergePool(songs, freshSongs, preflight)
+      if (freshSongs.length) {
+        // 整池重建：每次刷新用本轮新搜到的歌整体替换旧池，旧池来路不明的残留（旧版未过滤的翻唱/垃圾）自然淘汰
+        const merged = mergePool([], freshSongs, preflight)
         if (merged.length) {
           songs = merged
           poolChanged = true
