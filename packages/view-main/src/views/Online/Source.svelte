@@ -180,6 +180,27 @@
         writing-mode: horizontal-tb;
       }
     }
+    /* 收起时不占布局位置：悬浮成一条小标签，让右侧排行榜占满宽度 */
+    &.collapsed {
+      position: absolute;
+      top: 2px;
+      left: 8px;
+      z-index: 6;
+      width: 26px;
+      min-width: 26px;
+      max-width: 26px;
+      margin: 0;
+      overflow: hidden;
+      box-shadow: 0 4px 14px rgb(0 0 0 / 18%);
+      border-radius: @radius-border;
+
+      .source-toggle {
+        padding: 10px 0;
+        font-size: 11px;
+        letter-spacing: 2px;
+        border-radius: @radius-border;
+      }
+    }
   }
 
   @media (max-width: 900px) {
@@ -202,6 +223,12 @@
           width: 92px;
           min-width: 92px;
           max-width: 92px;
+        }
+        &.collapsed {
+          left: 6px;
+          width: 24px;
+          min-width: 24px;
+          max-width: 24px;
         }
       }
     }

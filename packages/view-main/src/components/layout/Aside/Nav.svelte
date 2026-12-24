@@ -3,14 +3,17 @@
   import { link, location, query } from '@/plugins/routes'
   import { t } from '@/plugins/i18n'
   import { LIST_IDS } from '@any-listen/common/constants'
+  import { defaultLists } from '@/modules/musicLibrary/reactive.svelte'
   import { useExtensionError, useExtensionNewVersionNum } from '@/modules/extension/reactive.svelte'
   import { useOnlineResourceAvailable } from '@/views/Online/shared.svelte'
   import { toOnlineSearch } from '@/modules/resource/actions'
 
   const lastPlayedUrl = `/library?id=${LIST_IDS.LAST_PLAYED}`
+  const loveUrl = `/library?id=${LIST_IDS.LOVE}`
 
   const newExtVerNum = useExtensionNewVersionNum()
   const extensionError = useExtensionError()
+  const loveSongCount = $derived($defaultLists.find((item) => item.id === LIST_IDS.LOVE)?.meta.songCount ?? 0)
 
   let onlineResourceAvailable = useOnlineResourceAvailable()
 
@@ -66,10 +69,19 @@
       },
       {
         to: '/download',
-        name: '下载',
+        name: '下载管理',
         icon: '#icon-download-2',
         iconSize: '0 0 425.2 425.2',
         enable: true,
+      },
+      {
+        to: loveUrl,
+        name: $t('list_name__love'),
+        icon: '#icon-love',
+        iconSize: '0 0 24 24',
+        enable: true,
+        sub: true,
+        badgeNum: loveSongCount || undefined,
       },
       {
         to: '/stats',
@@ -101,6 +113,8 @@
   let activePath = $derived.by(() => {
     if ($location == '/library' && $query.id == LIST_IDS.LAST_PLAYED) {
       return lastPlayedUrl
+    } else if ($location == '/library' && $query.id == LIST_IDS.LOVE) {
+      return loveUrl
     } else if ($location.startsWith('/online/')) {
       return '/online'
     }
@@ -118,9 +132,10 @@
   badgeNum?: number
   waringBadge?: boolean
   hideOnMobile?: boolean
+  sub?: boolean
   onclick?: (e: MouseEvent) => void
 })}
-  <li class="nav-item" class:hide-on-mobile={item.hideOnMobile} role="presentation">
+  <li class="nav-item" class:hide-on-mobile={item.hideOnMobile} class:sub={item.sub} role="presentation">
     <a
       class="link"
       class:active={activePath == item.to}
@@ -187,6 +202,19 @@
   }
   .nav-item {
     position: relative;
+  }
+  .nav-item.sub {
+    .link {
+      padding-top: 6px;
+      padding-bottom: 6px;
+      padding-left: 32px;
+    }
+    .nav-name {
+      font-size: 12px;
+    }
+    .icon > svg {
+      height: 16px;
+    }
   }
   .link {
     display: flex;

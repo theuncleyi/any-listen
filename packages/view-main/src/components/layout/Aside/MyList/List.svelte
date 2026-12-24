@@ -1,5 +1,6 @@
 <script lang="ts">
   import ListItem from './ListItem.svelte'
+  import Header from './Header.svelte'
   import Menu from './Menu.svelte'
   import { useListItemHeight } from '@/modules/app/reactive.svelte'
   import type { Position } from '@/components/base/Menu.svelte'
@@ -10,16 +11,21 @@
   import type { ComponentExports } from 'svelte'
   import { sortable } from '@/shared/compositions/sortable.svelte'
   import { updateUserListPosition } from './action'
+  import { LIST_IDS } from '@any-listen/common/constants'
   // console.log(params)
   const listItemHeight = useListItemHeight(3.2)
   const picStyle = $derived(`height:${listItemHeight.val * 0.64}px; width:${listItemHeight.val * 0.64}px;`)
-  // const picStyle = $derived(`height:${listItemHeight.val * 0.5}px;`)
 
   let menu: ComponentExports<typeof Menu>
 
   const userLists = useUserList(null)
-  const lists = $derived([...$defaultLists, ...userLists.val])
-  let activeIndex = $state(-1)
+  // 分类：按歌手 / 按评分（从默认列表拎出来单独成组）
+  const classifyLists = $derived(
+    $defaultLists.filter((item) => item.id === LIST_IDS.ARTIST || item.id === LIST_IDS.RATING)
+  )
+  // 其余用户/本地文件夹列表（可拖拽排序）
+  const lists = $derived(userLists.val)
+  let activeKey = $state('')
 
   const showMenu = (item: AnyListen.List.MyListInfo | null, position: Position) => {
     menu.show(item, position)
@@ -39,31 +45,51 @@
       oncontextmenu={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        activeIndex = -1
+        activeKey = ''
         showMenu(null, { x: event.pageX, y: event.pageY })
       }}
     >
+      <div class="section-title">分类</div>
+      <ul class="list-group">
+        {#each classifyLists as item, index (item.id)}
+          <li class="list-item default-list" data-id={item.id}>
+            <ListItem
+              listInfo={item}
+              active={activeKey === `classify:${index}`}
+              {index}
+              {picStyle}
+              oncontextmenu={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                activeKey = `classify:${index}`
+                showMenu(item, { x: event.pageX, y: event.pageY })
+              }}
+            />
+          </li>
+        {/each}
+      </ul>
+      <Header />
       <ul
-        class="list"
+        class="list-group"
         {@attach sortable({
           onupdate: (parentId, id, toTargetId, position) => {
-            void updateUserListPosition(id, position - $defaultLists.length)
+            void updateUserListPosition(id, position)
           },
           filter: 'default-list',
           activeElement: 'my-list-container',
         })}
       >
         {#each lists as item, index (item.id)}
-          <li class="list-item draggable-item" class:default-list={item.type == 'default'} data-id={item.id}>
+          <li class="list-item draggable-item" data-id={item.id}>
             <ListItem
               listInfo={item}
-              active={activeIndex == index}
+              active={activeKey === `user:${index}`}
               {index}
               {picStyle}
               oncontextmenu={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
-                activeIndex = index
+                activeKey = `user:${index}`
                 showMenu(item, { x: event.pageX, y: event.pageY })
               }}
             />
@@ -78,7 +104,7 @@
 <Menu
   bind:this={menu}
   onhide={() => {
-    activeIndex = -1
+    activeKey = ''
   }}
 />
 
@@ -93,6 +119,14 @@
     // outline: none;
     height: 100%;
     contain: strict;
+  }
+  .section-title {
+    padding: 6px 12px 2px;
+    font-size: 12px;
+    color: var(--color-primary-light-300);
+  }
+  .list-group {
+    position: relative;
   }
   .list-item {
     padding: 0 6px;

@@ -186,6 +186,7 @@
     white-space: nowrap;
   }
   .home-main {
+    position: relative;
     display: flex;
     flex: auto;
     flex-flow: row nowrap;
