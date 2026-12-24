@@ -7,7 +7,7 @@ import { isRecentlyPlayed } from './feedback'
 import { getSongPlatform, isPlatformAccepted } from './platformHealth'
 import { isCoverJunk } from './songFilter'
 
-const LOCAL_POOL_KEY = 'radioCandidatePool'
+const LOCAL_POOL_KEY = 'radioCandidatePool2'
 const CLOUD_POOL_KEY = 'radioCandidateCloud'
 const POOL_TTL = 25 * 60 * 1000
 const LOCAL_POOL_MAX = 60
