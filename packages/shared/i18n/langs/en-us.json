@@ -300,7 +300,7 @@
   "logs.type_ExtensionService": "Extension service",
   "logs.type_ProxyService": "Proxy service",
   "logs.type_WebdavSync": "WebDAV sync",
-  "love_download__button": "Download & Remove",
+  "love_download__button": "Batch Download",
   "love_download__confirm": "Choose a version for each of the {count} online song(s) in Phone Favorites and download (FLAC preferred, else highest quality). Successful ones are added to your local library and removed from favorites; failed/encrypted/corrupted files are cleaned up and kept in favorites. Continue?",
   "love_download__confirm_pick": "Download selected",
   "love_download__done": "Downloaded and removed {success} song(s)",

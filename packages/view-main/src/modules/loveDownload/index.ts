@@ -1,9 +1,9 @@
 import { CANCELED_ERROR_MSG, LIST_IDS } from '@any-listen/common/constants'
 import { get } from 'svelte/store'
 
-import { showSimpleConfirmModal } from '@/components/apis/dialog'
 import showBatchDownloadModal from '@/components/apis/batchDownloadModal'
 import showDownloadFolderModal from '@/components/apis/downloadFolderModal'
+import showLoveBatchSelectModal from '@/components/apis/loveBatchSelectModal'
 import showLoveDownloadModal from '@/components/apis/loveDownloadModal'
 import { showNotify } from '@/components/apis/notify'
 import { appState } from '@/modules/app/store/state'
@@ -11,7 +11,7 @@ import { addListMusics, getListMusics, removeListMusics } from '@/modules/musicL
 import { userListsAll } from '@/modules/musicLibrary/reactive.svelte'
 import { getSongsToFolderDefaults, learnFromDownloadList, rememberDownloadFolders } from '@/modules/downloadPrefs'
 import { i18n } from '@/plugins/i18n'
-import { deleteLocalFiles, downloadMusic, getDownloadFolders, getDownloadList, removeDownload } from '@/shared/ipc/download'
+import { deleteLocalFiles, downloadMusic, getDownloadFolders, getDownloadList } from '@/shared/ipc/download'
 import { downloadActionEvent } from '@/shared/ipc/download/event'
 import { createLocalMusicInfos } from '@/shared/ipc/music'
 
@@ -50,26 +50,22 @@ const handleComplete = async (task: PendingTask, item: AnyListen.Download.ListIt
   } catch (err) {
     console.log(err)
   }
-  if (!imported) {
-    showNotify(i18n.t('love_download__import_failed', { name }), 5)
-    return false
-  }
+  // 下载完成即移出手机收藏（是否成功加入本地曲库不影响移出）
   try {
     await removeListMusics(LIST_IDS.LOVE, [task.target.id])
   } catch (err) {
     showNotify(i18n.t('love_download__remove_failed', { name, message: (err as Error).message }), 5)
   }
-  showNotify(i18n.t('love_download__ok', { name }), 3)
+  if (imported) showNotify(i18n.t('love_download__ok', { name }), 3)
+  else showNotify(i18n.t('love_download__import_failed', { name }), 4)
   return true
 }
 
-const handleError = async (taskId: string, task: PendingTask, item: AnyListen.Download.ListItem) => {
+const handleError = async (_taskId: string, task: PendingTask, item: AnyListen.Download.ListItem) => {
   const filePath = item.metadata.filePath
   try {
+    // 只清理半截/无效文件；失败任务保留在「下载管理」里可继续重试
     if (filePath) await deleteLocalFiles([filePath])
-  } catch {}
-  try {
-    await removeDownload([taskId])
   } catch {}
   showNotify(
     i18n.t('love_download__failed_kept', { name: task.target.name, message: item.statusText || '未知错误' }),
@@ -112,20 +108,27 @@ export const downloadAndRemoveLoveMusic = async () => {
     showNotify(i18n.t('love_download__running'), 3)
     return
   }
-  let targets: AnyListen.Music.MusicInfoOnline[]
+  let onlineTargets: AnyListen.Music.MusicInfoOnline[]
   try {
     const list = await getListMusics(LIST_IDS.LOVE, true)
-    targets = list.filter((m) => !m.isLocal) as AnyListen.Music.MusicInfoOnline[]
+    onlineTargets = list.filter((m) => !m.isLocal) as AnyListen.Music.MusicInfoOnline[]
   } catch (err) {
     showNotify(`读取手机收藏失败：${(err as Error).message}`, 4)
     return
   }
-  if (!targets.length) {
+  if (!onlineTargets.length) {
     showNotify(i18n.t('love_download__empty'), 3)
     return
   }
-  const confirm = await showSimpleConfirmModal(i18n.t('love_download__confirm', { count: targets.length }))
-  if (!confirm) return
+  // 先选歌：可选 1 首或多首
+  let targets: AnyListen.Music.MusicInfoOnline[]
+  try {
+    targets = await showLoveBatchSelectModal(onlineTargets)
+  } catch (err) {
+    showNotify(`选择歌曲失败：${(err as Error).message}`, 4)
+    return
+  }
+  if (!targets.length) return
 
   let folderInfo: { savePath: string; folders: string[] }
   try {

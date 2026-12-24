@@ -16,12 +16,35 @@
   import { appState } from '@/modules/app/store/state'
   import { setShowPlayDetail } from '@/modules/playDetail/store/action'
   import { seekTo } from '@/modules/player/actions'
+  import { updateSetting } from '@/modules/setting/store/action'
   import { playerState } from '@/modules/player/store/state'
   let introend = $state(playDetailState.isShowPlayDetail)
   let bgSrc = $state<string>()
   const isDynamicBackground = useSettingValue('playDetail.isDynamicBackground')
   const playerSkin = useSettingValue('player.skin')
   const PLAYER_SKINS = ['gold', 'noir', 'jade', 'rose', 'dawn'] as const
+  const SKIN_OPTIONS = [
+    { id: 'gold', label: '黑金', bg: '#15110c', accent: '#d4a24c' },
+    { id: 'noir', label: '暗夜', bg: '#0e1524', accent: '#6ea8ff' },
+    { id: 'jade', label: '青玉', bg: '#0f1c18', accent: '#4cc9a4' },
+    { id: 'rose', label: '玫瑰', bg: '#1d1018', accent: '#ff7eb6' },
+    { id: 'dawn', label: '晨光', bg: '#211810', accent: '#ffb054' },
+  ] as const
+  // 隐藏皮肤入口：长按专辑封面弹出，点选即刻生效
+  let skinPickerOpen = $state(false)
+  const currentSkin = $derived(playerSkin.val ?? 'gold')
+  const selectSkin = (id: string) => {
+    void updateSetting({ 'player.skin': id as AnyListen.AppSetting['player.skin'] })
+  }
+  $effect(() => {
+    const open = () => {
+      skinPickerOpen = true
+    }
+    window.addEventListener('anylisten-skin-picker-open', open)
+    return () => {
+      window.removeEventListener('anylisten-skin-picker-open', open)
+    }
+  })
   $effect(() => {
     const root = document.getElementById('root')
     if (!root) return
@@ -210,6 +233,28 @@
     <Main {introend} />
     <Footer {introend} />
     <LyricZen />
+    {#if skinPickerOpen}
+      <div class="skin-mask" role="presentation" onclick={() => (skinPickerOpen = false)}>
+        <div class="skin-picker" role="dialog" aria-label="播放器皮肤" onclick={(event) => event.stopPropagation()}>
+          <div class="skin-title">播放器皮肤</div>
+          <div class="skin-options">
+            {#each SKIN_OPTIONS as opt (opt.id)}
+              <button
+                type="button"
+                class="skin-option"
+                class:active={currentSkin === opt.id}
+                style={`--sw-bg:${opt.bg}; --sw-accent:${opt.accent};`}
+                onclick={() => selectSkin(opt.id)}
+              >
+                <span class="skin-swatch"></span>
+                <span class="skin-name">{opt.label}</span>
+              </button>
+            {/each}
+          </div>
+          <div class="skin-tip">点按即刻生效 · 点空白处关闭</div>
+        </div>
+      </div>
+    {/if}
   </div>
 {/if}
 
@@ -646,6 +691,173 @@
     }
     :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .left-info .info > p:nth-child(2)) {
       color: var(--color-font-label);
+    }
+  }
+  /* ---- 皮肤对在线歌曲的播放详情同样生效（长按封面切换，隐藏入口） ---- */
+  .play-detail:not(.local-mode) {
+    color: var(--color-font);
+    background:
+      radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--color-primary) 16%, transparent), transparent 60%),
+      linear-gradient(180deg, var(--skin-bg-top, #15110c) 0%, var(--skin-bg-bottom, #0c0a07) 100%);
+  }
+  :global(#root.player-skin-gold) .play-detail:not(.local-mode) {
+    --color-content-background: #14110d;
+    --color-app-background: #0d0b08;
+    --color-main-background: #100d09;
+    --color-font: #f4ead8;
+    --color-font-label: #b7a68a;
+    --color-550: #8f8069;
+    --color-button-font: #f4ead8;
+    --color-primary: #d4a24c;
+    --color-primary-background-hover: rgb(212 162 76 / 14%);
+    --color-primary-background-active: rgb(212 162 76 / 24%);
+    --color-button-background-hover: rgb(212 162 76 / 14%);
+    --color-button-background-active: rgb(212 162 76 / 22%);
+    --skin-bg-top: #15110c;
+    --skin-bg-bottom: #0c0a07;
+  }
+  :global(#root.player-skin-noir) .play-detail:not(.local-mode) {
+    --color-content-background: #0b0f18;
+    --color-app-background: #070a10;
+    --color-main-background: #090d14;
+    --color-font: #e6edf7;
+    --color-font-label: #93a4bd;
+    --color-550: #6c7f99;
+    --color-button-font: #e6edf7;
+    --color-primary: #6ea8ff;
+    --color-primary-background-hover: rgb(110 168 255 / 14%);
+    --color-primary-background-active: rgb(110 168 255 / 24%);
+    --color-button-background-hover: rgb(110 168 255 / 14%);
+    --color-button-background-active: rgb(110 168 255 / 22%);
+    --skin-bg-top: #0e1524;
+    --skin-bg-bottom: #06080e;
+  }
+  :global(#root.player-skin-jade) .play-detail:not(.local-mode) {
+    --color-content-background: #0c1412;
+    --color-app-background: #08100e;
+    --color-main-background: #0a120f;
+    --color-font: #e8f3ec;
+    --color-font-label: #9db5a8;
+    --color-550: #74897d;
+    --color-button-font: #e8f3ec;
+    --color-primary: #4cc9a4;
+    --color-primary-background-hover: rgb(76 201 164 / 14%);
+    --color-primary-background-active: rgb(76 201 164 / 24%);
+    --color-button-background-hover: rgb(76 201 164 / 14%);
+    --color-button-background-active: rgb(76 201 164 / 22%);
+    --skin-bg-top: #0f1c18;
+    --skin-bg-bottom: #070f0c;
+  }
+  :global(#root.player-skin-rose) .play-detail:not(.local-mode) {
+    --color-content-background: #150d12;
+    --color-app-background: #0e080c;
+    --color-main-background: #110a0e;
+    --color-font: #f7e9f0;
+    --color-font-label: #c2a1b1;
+    --color-550: #947a87;
+    --color-button-font: #f7e9f0;
+    --color-primary: #ff7eb6;
+    --color-primary-background-hover: rgb(255 126 182 / 14%);
+    --color-primary-background-active: rgb(255 126 182 / 24%);
+    --color-button-background-hover: rgb(255 126 182 / 14%);
+    --color-button-background-active: rgb(255 126 182 / 22%);
+    --skin-bg-top: #1d1018;
+    --skin-bg-bottom: #0e080c;
+  }
+  :global(#root.player-skin-dawn) .play-detail:not(.local-mode) {
+    --color-content-background: #17130f;
+    --color-app-background: #100d0a;
+    --color-main-background: #13100c;
+    --color-font: #f7f0e4;
+    --color-font-label: #bfb29b;
+    --color-550: #958a76;
+    --color-button-font: #f7f0e4;
+    --color-primary: #ffb054;
+    --color-primary-background-hover: rgb(255 176 84 / 14%);
+    --color-primary-background-active: rgb(255 176 84 / 24%);
+    --color-button-background-hover: rgb(255 176 84 / 14%);
+    --color-button-background-active: rgb(255 176 84 / 22%);
+    --skin-bg-top: #211810;
+    --skin-bg-bottom: #100c08;
+  }
+  /* ---- 隐藏皮肤选择浮层（长按封面唤起，仅点按时出现，不影响布局） ---- */
+  .skin-mask {
+    position: absolute;
+    inset: 0;
+    z-index: 58;
+    display: flex;
+    flex-flow: column nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 118px);
+  }
+  .skin-picker {
+    display: flex;
+    flex-flow: column nowrap;
+    gap: 8px;
+    align-items: center;
+    max-width: calc(100vw - 28px);
+    padding: 12px 16px 10px;
+    color: #efe8dc;
+    background: rgb(20 18 15 / 95%);
+    border: 1px solid rgb(255 255 255 / 14%);
+    border-radius: 18px;
+    box-shadow: 0 16px 40px rgb(0 0 0 / 42%);
+    animation: skin-picker-in 0.2s ease both;
+  }
+  .skin-title {
+    font-size: 12px;
+    color: rgb(239 232 220 / 62%);
+    letter-spacing: 0.08em;
+  }
+  .skin-options {
+    display: flex;
+    gap: 14px;
+  }
+  .skin-option {
+    display: flex;
+    flex-flow: column nowrap;
+    gap: 5px;
+    align-items: center;
+    padding: 0;
+    font-size: 11px;
+    color: rgb(239 232 220 / 62%);
+    cursor: pointer;
+    background: none;
+    border: none;
+  }
+  .skin-swatch {
+    box-sizing: border-box;
+    width: 30px;
+    height: 30px;
+    background: radial-gradient(circle at 34% 28%, var(--sw-accent), var(--sw-bg) 72%);
+    border: 1px solid rgb(255 255 255 / 18%);
+    border-radius: 50%;
+    transition: box-shadow 0.2s ease;
+  }
+  .skin-option.active {
+    .skin-name {
+      color: var(--sw-accent, #e6c58a);
+    }
+    .skin-swatch {
+      box-shadow:
+        0 0 0 2px rgb(20 18 15 / 95%),
+        0 0 0 4px var(--sw-accent, #e6c58a);
+    }
+  }
+  .skin-tip {
+    font-size: 10px;
+    color: rgb(239 232 220 / 34%);
+    letter-spacing: 0.04em;
+  }
+  @keyframes skin-picker-in {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
     }
   }
 </style>

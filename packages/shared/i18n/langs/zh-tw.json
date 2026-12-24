@@ -300,7 +300,7 @@
   "logs.type_ExtensionService": "擴充功能服務",
   "logs.type_ProxyService": "代理服務",
   "logs.type_WebdavSync": "WebDAV 同步",
-  "love_download__button": "下載並移出",
+  "love_download__button": "批次下載",
   "love_download__confirm": "將逐首為手機收藏中的 {count} 首線上歌曲選擇版本並下載（優先 FLAC，沒有則選最高音質）。下載成功的加入本機曲庫並移出收藏；失敗或加密/損壞的會清理檔案並保留在收藏。繼續？",
   "love_download__confirm_pick": "下載所選版本",
   "love_download__done": "已下載 {success} 首並移出手機收藏",

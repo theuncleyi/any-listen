@@ -8,32 +8,22 @@
     source,
     disabled,
     musiccount,
-    multimode,
-    finding,
     saveable,
     onplay,
     onplayrandom,
+    onbatchrate,
     onsave,
     onsaveasgeneral,
-    onmulti,
-    onfind,
-    onduplicate,
-    onsort,
   }: {
     source: AnyListen.Player.SourceType
     disabled: boolean
     musiccount: number
-    multimode: boolean
-    finding: boolean
     saveable?: boolean
     onplay: () => void
     onplayrandom: () => void
+    onbatchrate: () => void
     onsave: () => void
     onsaveasgeneral: () => void
-    onmulti: () => void
-    onfind: () => void
-    onduplicate: () => void
-    onsort: () => void
   } = $props()
 </script>
 
@@ -50,6 +40,10 @@
     <Btn min disabled={!musiccount || disabled} icontext onclick={onplayrandom}>
       <SvgIcon name="list-random" />
       {$t('play_random')}
+    </Btn>
+    <Btn min disabled={!musiccount || disabled} icontext onclick={onbatchrate}>
+      <SvgIcon name="star" />
+      批量打分
     </Btn>
     {#if source !== 'local' && saveable}
       <BtnMerge>
@@ -74,22 +68,6 @@
           {/snippet}
         </Dropdown>
       </BtnMerge>
-    {/if}
-  </div>
-  <div class="btns">
-    <Btn min outline={!multimode} icon onclick={onmulti} aria-label={multimode ? $t('batch_select_exit') : $t('batch_select')}>
-      <SvgIcon name="multiple" />
-    </Btn>
-    <Btn min outline={!finding} icon onclick={onfind} aria-label={finding ? $t('find_music_exit') : $t('find_music')}>
-      <SvgIcon name="search" />
-    </Btn>
-    {#if source === 'local'}
-      <Btn min disabled={!musiccount} outline icon onclick={onduplicate} aria-label={$t('duplicate_music')}>
-        <SvgIcon name="duplicate" />
-      </Btn>
-      <Btn min disabled={!musiccount} outline icon onclick={onsort} aria-label={$t('sort_music')}>
-        <SvgIcon name="sort" />
-      </Btn>
     {/if}
   </div>
   <!-- </div> -->

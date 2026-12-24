@@ -8,6 +8,7 @@
   import { getRandom } from '@/shared'
   import type { ComponentExports } from 'svelte'
   import MiniHeader from './MiniHeader.svelte'
+  import showBatchRatingModal from '@/components/apis/batchRatingModal'
   import Loading from '@/components/base/Loading.svelte'
   import { getListMetaInfo } from './shared'
   let {
@@ -56,6 +57,9 @@
   export const getScrollPosition = () => {
     return musicList?.getScrollPosition() ?? 0
   }
+  const handleBatchRate = () => {
+    void showBatchRatingModal(list)
+  }
 </script>
 
 <div class="view-container container" class:loading>
@@ -66,17 +70,7 @@
         musiccount={listinfo.count ?? list.length}
         {source}
         saveable={listinfo.saveable}
-        {multimode}
-        {finding}
-        onfind={() => {
-          finding = !finding
-        }}
-        onduplicate={() => {
-          duplicate = true
-        }}
-        onmulti={() => {
-          multimode = !multimode
-        }}
+        onbatchrate={handleBatchRate}
         onplay={async () => {
           const method = settingState.setting['player.togglePlayMethod']
           // 播放全部固定顺序播放：当前是随机模式时切回列表循环
@@ -90,9 +84,6 @@
             await updateSetting({ 'player.togglePlayMethod': 'random' })
           }
           void playMusic(listinfo.id, list, list[getRandom(0, list.length)], source, getListMetaInfo(listinfo), true)
-        }}
-        onsort={() => {
-          listsort = true
         }}
         onsave={async () => {
           await onsave?.()
@@ -108,20 +99,8 @@
         musiccount={listinfo.count ?? list.length}
         {source}
         saveable={listinfo.saveable}
-        {multimode}
-        {finding}
         {onpicclick}
-        {onrefresh}
-        {ontools}
-        onfind={() => {
-          finding = !finding
-        }}
-        onduplicate={() => {
-          duplicate = true
-        }}
-        onmulti={() => {
-          multimode = !multimode
-        }}
+        onbatchrate={handleBatchRate}
         onplay={async () => {
           const method = settingState.setting['player.togglePlayMethod']
           // 播放全部固定顺序播放：当前是随机模式时切回列表循环
@@ -135,9 +114,6 @@
             await updateSetting({ 'player.togglePlayMethod': 'random' })
           }
           void playMusic(listinfo.id, list, list[getRandom(0, list.length)], source, getListMetaInfo(listinfo), true)
-        }}
-        onsort={() => {
-          listsort = true
         }}
         onsave={async () => {
           await onsave?.()

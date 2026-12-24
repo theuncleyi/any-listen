@@ -13,39 +13,25 @@
     disabled,
     listinfo,
     musiccount,
-    multimode,
-    finding,
     saveable,
     onplay,
     onplayrandom,
+    onbatchrate,
     onsave,
     onsaveasgeneral,
-    onmulti,
-    onfind,
-    onduplicate,
-    onsort,
     onpicclick,
-    onrefresh,
-    ontools,
   }: {
     source: AnyListen.Player.SourceType
     disabled: boolean
     listinfo: ListInfo
     musiccount: number
-    multimode: boolean
-    finding: boolean
     saveable?: boolean
     onplay: () => void
     onplayrandom: () => void
+    onbatchrate: () => void
     onsave: () => void
     onsaveasgeneral: () => void
-    onmulti: () => void
-    onfind: () => void
-    onduplicate: () => void
-    onsort: () => void
     onpicclick?: () => void
-    onrefresh?: () => void
-    ontools?: () => void
   } = $props()
 </script>
 
@@ -85,9 +71,13 @@
           <SvgIcon name="list-random" />
           {$t('play_random')}
         </Btn>
+        <Btn disabled={!musiccount || disabled} icontext onclick={onbatchrate}>
+          <SvgIcon name="star" />
+          批量打分
+        </Btn>
         {#if listinfo.id === LIST_IDS.LOVE}
           <Btn disabled={!musiccount || disabled} icontext onclick={() => void downloadAndRemoveLoveMusic()}>
-            <SvgIcon name="download-2" />
+            <SvgIcon name="download" />
             {$t('love_download__button')}
           </Btn>
         {/if}
@@ -114,28 +104,6 @@
               {/snippet}
             </Dropdown>
           </BtnMerge>
-        {/if}
-      </div>
-      <div class="btns">
-        <Btn outline={!multimode} icon onclick={onmulti} aria-label={multimode ? $t('batch_select_exit') : $t('batch_select')}>
-          <SvgIcon name="multiple" />
-        </Btn>
-        <Btn outline={!finding} icon onclick={onfind} aria-label={finding ? $t('find_music_exit') : $t('find_music')}>
-          <SvgIcon name="search" />
-        </Btn>
-        {#if source === 'local'}
-          {#if ontools}
-            <Btn outline icontext aria-label="本地曲库工具" onclick={ontools}><SvgIcon name="gears" />工具</Btn>
-          {/if}
-          {#if onrefresh}
-            <Btn outline icon aria-label="刷新曲库" onclick={onrefresh}><span class="refresh-icon">↻</span></Btn>
-          {/if}
-          <Btn disabled={!musiccount} outline icon onclick={onduplicate} aria-label={$t('duplicate_music')}>
-            <SvgIcon name="duplicate" />
-          </Btn>
-          <Btn disabled={!musiccount} outline icon onclick={onsort} aria-label={$t('sort_music')}>
-            <SvgIcon name="sort" />
-          </Btn>
         {/if}
       </div>
     </div>
@@ -288,8 +256,10 @@
       margin-top: 0;
 
       .btns {
+        flex: 1 1 auto;
         flex-flow: row wrap;
         gap: 6px;
+        min-width: 0;
       }
 
       :global(.btn) {
