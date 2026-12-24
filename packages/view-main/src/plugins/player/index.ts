@@ -758,6 +758,10 @@ export const setGaplessEnabled = (enabled: boolean) => {
 export const isGaplessEnabled = () => gaplessEnabled
 export const prepareGaplessSource = (musicId: string, url: string) => {
   if (!gaplessEnabled || !standbyAudio) return
+  // 备用元素永远不允许自动播放：主/备元素在无缝接管后会互换，旧主元素自带 autoplay=true，
+  // 若不清掉，之后一设 src 浏览器就会自动开播，和正在播放的歌叠成「两首歌同时在放」
+  standbyAudio.autoplay = false
+  if (!standbyAudio.paused) standbyAudio.pause()
   if (standbyPreparedId === musicId && standbyAudio.src && standbyAudio.readyState >= 2) return
   const built = buildUrl(url, settingState.setting['network.proxyAllResources'], appState.proxyServerHost)
   if (standbyPreparedId === musicId && standbyAudio.src === built) return
@@ -775,6 +779,7 @@ export const clearGaplessStandby = () => {
   standbyPreparedId = ''
   if (!standbyAudio) return
   try {
+    standbyAudio.autoplay = false
     standbyAudio.pause()
     standbyAudio.loop = false
     standbyAudio.removeAttribute('src')
@@ -798,6 +803,10 @@ export const takeOverGapless = (): boolean => {
     fadeFrame = null
   }
   audio.volume = computeEffectiveVolume()
+  // 保持不变量：活跃元素 autoplay=true（与初始主元素一致），退居备用的旧主元素必须关掉 autoplay，
+  // 否则下次给它预加载 src 时会在后台自动播放（两首歌同时出声）
+  oldAudio.autoplay = false
+  audio.autoplay = true
   try {
     oldAudio.pause()
   } catch {}
