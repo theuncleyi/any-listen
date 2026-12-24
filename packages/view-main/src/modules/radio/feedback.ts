@@ -136,13 +136,14 @@ const pruneStats = () => {
   }
 }
 
-/** 歌曲播放结束时调用：完整听完/听完大半为正向，几秒就切走为负向（跨会话记忆） */
+export type SongOutcome = 'finished' | 'skip' | 'partial' | 'ignored'
+/** 歌曲播放结束时调用：完整听完/听完大半为正向，几秒就切走为负向（跨会话记忆）；返回结果类型供队列实时调整 */
 export const recordSongOutcome = (
   song: { name?: string; singer?: string },
   playedSeconds: number,
   maxSeconds: number
-) => {
-  if (!(maxSeconds > 0) || !(playedSeconds > 0)) return
+): SongOutcome => {
+  if (!(maxSeconds > 0) || !(playedSeconds > 0)) return 'ignored'
   const ratio = playedSeconds / maxSeconds
   const finished = playedSeconds >= maxSeconds - 3 || ratio >= 0.85
   const skippedFast = playedSeconds < 12 && ratio < 0.25
@@ -159,7 +160,7 @@ export const recordSongOutcome = (
   if (!finished && !skippedFast) {
     pruneStats()
     saveJson(STATS_KEY, stats)
-    return
+    return 'partial'
   }
   const delta = finished ? 0.35 : -0.5
   if (finished) day.finished += 1
@@ -179,6 +180,7 @@ export const recordSongOutcome = (
   pruneStats()
   saveJson(STATS_KEY, stats)
   scheduleCloudPush()
+  return finished ? 'finished' : 'skip'
 }
 
 export const getSingerFeedbackMultiplier = (singer?: string): number => {
@@ -326,9 +328,48 @@ const getRecentCompletionRate = (): number => {
   return (finished + 1) / (finished + skipped + 2)
 }
 /** 探索率 0.08~0.3 */
+const EXPLORE_OVERRIDE_KEY = 'radioExploreOverride'
+const STYLE_BIAS_KEY = 'radioStyleBias'
+export const getExplorationRateOverride = (): number | null => {
+  try {
+    const raw = localStorage.getItem(EXPLORE_OVERRIDE_KEY)
+    if (raw == null) return null
+    const val = Number(raw)
+    return Number.isFinite(val) ? val : null
+  } catch {
+    return null
+  }
+}
+export const setExplorationRateOverride = (value: number | null) => {
+  try {
+    if (value == null) localStorage.removeItem(EXPLORE_OVERRIDE_KEY)
+    else localStorage.setItem(EXPLORE_OVERRIDE_KEY, String(Math.min(0.5, Math.max(0.03, value))))
+  } catch {}
+}
 export const getExplorationRate = (): number => {
+  const override = getExplorationRateOverride()
+  if (override != null) return Math.min(0.5, Math.max(0.03, override))
   const rate = getRecentCompletionRate()
   return Math.min(0.3, Math.max(0.08, 0.08 + rate * 0.22))
+}
+// 用户手动风格偏好权重（口味画像里可调：0.5 少听 / 1 正常 / 2 多听）
+let styleBiasCache: Record<string, number> | null = null
+const loadStyleBias = (): Record<string, number> => {
+  if (!styleBiasCache) styleBiasCache = loadJson<Record<string, number>>(STYLE_BIAS_KEY, {})
+  return styleBiasCache
+}
+export const getStyleBias = (style?: string): number => {
+  if (!style) return 1
+  const val = loadStyleBias()[style]
+  return typeof val === 'number' && Number.isFinite(val) ? Math.min(2.5, Math.max(0.3, val)) : 1
+}
+export const getAllStyleBias = (): Record<string, number> => ({ ...loadStyleBias() })
+export const setStyleBias = (style: string, bias: number) => {
+  const map = loadStyleBias()
+  if (Math.abs(bias - 1) < 0.01) delete map[style]
+  else map[style] = Math.min(2.5, Math.max(0.3, bias))
+  styleBiasCache = map
+  saveJson(STYLE_BIAS_KEY, map)
 }
 /** MMR 相关度权重 λ 0.55~0.85（听完越多越偏相关，快跳越多越偏多样） */
 export const getAdaptiveMmrLambda = (): number => {

@@ -277,20 +277,23 @@ export const connect = async (
 
     client.remote = message2read.remote
     client.remoteQueueTheme = message2read.createRemoteGroup('theme', { queue: true, timeout: 0 })
-    client.remoteQueuePlayer = message2read.createRemoteGroup('player', { queue: true, timeout: 0 })
+    // 播放器组不串行队列：progress 等高频事件曾把队列灌满（叠加跨区 CDN 延迟后一次排队几十秒），
+    // 改为并发发送（WebSocket 保序），慢事件不再阻塞入队/切歌
+    client.remoteQueuePlayer = message2read.createRemoteGroup('player', { timeout: 0 })
     // 诊断：队列组串行执行，慢调用会卡住后面的所有调用；超过 1s 打日志定位
+    // 注意：message2call 的远程方法本身是 Proxy（get 拦截任意属性），不能取 .apply，必须直接调用
     client.remoteQueuePlayer = new Proxy(client.remoteQueuePlayer, {
       get(target, prop) {
         const res = Reflect.get(target, prop) as unknown
         if (typeof res !== 'function') return res
+        const fn = res as (...a: unknown[]) => Promise<unknown>
         return (...args: unknown[]) => {
           const t0 = Date.now()
-          return (res as (...a: unknown[]) => Promise<unknown>)
-            .apply(target, args)
-            .finally(() => {
-              const ms = Date.now() - t0
-              if (ms > 1000) console.log(`[ipc-timing] player.${String(prop)} ${ms}ms`)
-            })
+          const call = fn(...args)
+          return Promise.resolve(call).finally(() => {
+            const ms = Date.now() - t0
+            if (ms > 1000) console.log(`[ipc-timing] player.${String(prop)} ${ms}ms`)
+          })
         }
       },
     }) as typeof client.remoteQueuePlayer

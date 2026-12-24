@@ -1,7 +1,14 @@
 import { playerEvent } from '@/modules/player/store/event'
 import { playerState } from '@/modules/player/store/state'
 
-import { checkReplenishRadioQueue, prefetchUpcomingRadioAudio, resetRadioRuntimeHeartbeat, warmupRadio } from './actions'
+import {
+  checkReplenishRadioQueue,
+  onRadioFastSkip,
+  prefetchUpcomingRadioAudio,
+  resetRadioRuntimeHeartbeat,
+  showRadioFeedbackHint,
+  warmupRadio,
+} from './actions'
 import { recordRecentPlayed, recordSongOutcome } from './feedback'
 import { initSessionSignals } from './sessionSignals'
 import { radioState } from './state.svelte'
@@ -40,9 +47,22 @@ export const initRadio = () => {
   })
   // 用户切到别的列表/歌曲播放后，退出电台状态；电台内切歌时检查队列剩余并触发补给
   playerEvent.on('musicChanged', () => {
-    // 结算上一首歌的听歌反馈
+    // 结算上一首歌的听歌反馈；快跳的负反馈立刻作用到待播队列（同歌手歌移出）并提示
+    let outcome: ReturnType<typeof recordSongOutcome> = 'ignored'
     if (lastTrack && lastMaxTime > 0 && lastProgress > 0) {
-      recordSongOutcome(lastTrack, lastProgress, lastMaxTime)
+      outcome = recordSongOutcome(lastTrack, lastProgress, lastMaxTime)
+    }
+    if (
+      lastTrack &&
+      String(playerState.playInfo.listId ?? '').startsWith('radio_') &&
+      (outcome === 'skip' || outcome === 'finished')
+    ) {
+      if (outcome === 'skip') {
+        showRadioFeedbackHint(`已记下：跳过「${(lastTrack.name ?? '').slice(0, 12)}」，同类会变少`)
+        onRadioFastSkip(lastTrack)
+      } else {
+        showRadioFeedbackHint(`已记下：完整听完「${lastTrack.singer || lastTrack.name}」，同类会更多`)
+      }
     }
     lastTrack = playerState.playMusicInfo?.musicInfo ?? null
     lastProgress = 0

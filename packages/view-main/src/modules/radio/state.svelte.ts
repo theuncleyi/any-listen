@@ -58,6 +58,10 @@ export interface RadioStoreState {
   lastDislike: RadioLastDislike | null
   /** 每首歌的推荐理由（key = musicInfo.id） */
   reasons: Record<string, RadioReason>
+  /** 正在后台补货/预检（待播列表显示「补货中…」） */
+  buffering: boolean
+  /** 听歌反馈提示（完整听完/快跳后短暂展示） */
+  feedbackHint: string
 }
 
 export const radioState = $state<RadioStoreState>({
@@ -71,6 +75,8 @@ export const radioState = $state<RadioStoreState>({
   mode: loadMode(),
   lastDislike: null,
   reasons: {},
+  buffering: false,
+  feedbackHint: '',
 })
 
 export const saveRadioMode = (_mode: RadioMode) => {

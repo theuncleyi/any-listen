@@ -362,9 +362,11 @@ export const registerLocalPlayerAction = () => {
       })
     )
   }
+  let lastProgressSentAt = 0
   unregistereds.add(
     playerEvent.on('progressChanged', (progress) => {
       if (import.meta.env.VITE_IS_WEB) {
+        // 进度事件节流：最多每 5 秒发一次（时长变化立即发），避免每秒一条把播放器 IPC 排满
         let requiredUpdate = false
         if (prevProgress.duration != progress.maxPlayTime) {
           requiredUpdate = true
@@ -372,10 +374,11 @@ export const registerLocalPlayerAction = () => {
         }
         const curTime = Math.round(progress.nowPlayTime)
         if (prevProgress.currentTime != curTime) {
-          requiredUpdate = true
           prevProgress.currentTime = curTime
+          if (Date.now() - lastProgressSentAt >= 5000) requiredUpdate = true
         }
         if (requiredUpdate) {
+          lastProgressSentAt = Date.now()
           void sendPlayerEvent({ action: 'progress', data: progress })
         }
       } else {

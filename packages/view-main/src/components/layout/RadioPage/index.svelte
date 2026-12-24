@@ -7,6 +7,7 @@
   import showDownloadFolderModal from '@/components/apis/downloadFolderModal'
   import showBatchDownloadModal from '@/components/apis/batchDownloadModal'
   import showDiagnosticsModal from '@/components/apis/diagnosticsModal'
+  import showTasteProfileModal from '@/components/apis/tasteProfileModal'
   import { getSongsToFolderDefaults, learnFromDownloadList, rememberDownloadFolders } from '@/modules/downloadPrefs'
   import { lyricLines } from '@/modules/lyric/reactive.svelte'
   import { seekTo, skipNext, skipPrev, togglePlay } from '@/modules/player/actions'
@@ -32,6 +33,7 @@
     exitRadio,
     isHeartbeatAutoCluesEnabled,
     refreshRadioQueue,
+    requestMoreRadioSongs,
     removeHeartbeatClue,
     searchRadioAddCandidates,
     setHeartbeatAutoCluesEnabled,
@@ -854,6 +856,9 @@
           {#if reasonText}
             <p class="reason">{reasonText}</p>
           {/if}
+          {#if radioState.feedbackHint}
+            <p class="feedback-hint">{radioState.feedbackHint}</p>
+          {/if}
           {#if !radioState.heartbeat}
             <button
               type="button"
@@ -937,7 +942,7 @@
         </div>
         <div class="extra-links">
           <button type="button" class="extra-link" onclick={() => (queueVisible = !queueVisible)}>
-            {$t('radio__upcoming', { n: upcoming.length })}
+            {$t('radio__upcoming', { n: upcoming.length })}{radioState.buffering ? ' · 补货中…' : ''}
           </button>
           <button type="button" class="extra-link" onclick={openReport}>{$t('radio__weekly_report')}</button>
           <button type="button" class="extra-link" onclick={() => void refreshRadioQueue()}>
@@ -955,6 +960,13 @@
         <div class="panel-header">
           <span>{$t('radio__upcoming_title')}（{upcoming.length}）</span>
           <div class="panel-header-actions">
+            <button
+              type="button"
+              class="panel-action"
+              onclick={() => void requestMoreRadioSongs()}
+            >
+              多来几首
+            </button>
             <button
               type="button"
               class="panel-action"
@@ -1248,6 +1260,7 @@
         <div class="panel-header">
           <span>{$t('radio__sources_title')}</span>
           <div class="panel-header-actions">
+            <button type="button" class="panel-action" onclick={() => void showTasteProfileModal()}>口味画像</button>
             <button type="button" class="panel-action" onclick={() => void showDiagnosticsModal()}>诊断</button>
             <button type="button" class="panel-action" disabled={probing} onclick={() => void reprobeSources()}>
               {probing ? $t('radio__sources_probing') : $t('radio__sources_reprobe')}
@@ -3220,5 +3233,11 @@
     &.contrib > span {
       background: linear-gradient(90deg, #a855f7, #d8b4fe);
     }
+  }
+
+  .feedback-hint {
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--color-primary);
   }
 </style>

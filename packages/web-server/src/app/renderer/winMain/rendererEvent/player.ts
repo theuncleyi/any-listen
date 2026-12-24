@@ -12,6 +12,7 @@ export const createExposePlayer = () => {
       return getPlayInfo()
     },
     async playerEvent(event, pEvent): Promise<void> {
+      const t0 = Date.now()
       switch (pEvent.action) {
         case 'musicChanged':
           playerEvent.musicChanged(pEvent.data.index, pEvent.data.historyIndex, pEvent.data.lastTrackId)
@@ -51,9 +52,17 @@ export const createExposePlayer = () => {
         //   let neverValue: never = pEvent
       }
       playerEvent.playerEvent(pEvent)
+      const ms = Date.now() - t0
+      if (ms > 200) console.log('[perf-ipc] playerEvent', pEvent.action, ms)
     },
     async playListAction(event, action) {
-      return playerEvent.playListAction(action)
+      const t0 = Date.now()
+      try {
+        return await playerEvent.playListAction(action)
+      } finally {
+        const ms = Date.now() - t0
+        if (ms > 200) console.log('[perf-ipc] playListAction', action.action, ms)
+      }
     },
     async playHistoryListAction(event, action) {
       return playerEvent.playHistoryListAction(action)
