@@ -37,6 +37,16 @@
     max-width: 200px;
     // color: var(--color-primary-dark-100-alpha-200);
   }
+
+  @media (max-width: 900px) {
+    .aside-logo {
+      padding: 12px 12px 6px;
+    }
+    .header-logo {
+      min-width: 0;
+      max-width: 100%;
+    }
+  }
   // .header-name {
   //   min-width: 86px;
   //   max-width: 120px;

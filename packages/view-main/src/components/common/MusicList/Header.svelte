@@ -25,6 +25,8 @@
     onduplicate,
     onsort,
     onpicclick,
+    onrefresh,
+    ontools,
   }: {
     source: AnyListen.Player.SourceType
     disabled: boolean
@@ -42,6 +44,8 @@
     onduplicate: () => void
     onsort: () => void
     onpicclick?: () => void
+    onrefresh?: () => void
+    ontools?: () => void
   } = $props()
 </script>
 
@@ -120,6 +124,12 @@
           <SvgIcon name="search" />
         </Btn>
         {#if source === 'local'}
+          {#if ontools}
+            <Btn outline icontext aria-label="本地曲库工具" onclick={ontools}><SvgIcon name="gears" />工具</Btn>
+          {/if}
+          {#if onrefresh}
+            <Btn outline icon aria-label="刷新曲库" onclick={onrefresh}><span class="refresh-icon">↻</span></Btn>
+          {/if}
           <Btn disabled={!musiccount} outline icon onclick={onduplicate} aria-label={$t('duplicate_music')}>
             <SvgIcon name="duplicate" />
           </Btn>
@@ -216,6 +226,11 @@
     align-items: center;
     justify-content: space-between;
     margin-top: 15px;
+
+    .refresh-icon {
+      font-size: 18px;
+      line-height: 1;
+    }
 
     .btns {
       display: flex;

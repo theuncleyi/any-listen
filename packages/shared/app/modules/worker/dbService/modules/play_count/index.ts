@@ -1,5 +1,16 @@
-import { clearPlayCount, countPlayCount, insertPlayCount, queryPlayCount, updatePlayCount, updatePlayTime } from './dbHelper'
+import {
+  clearPlayCount,
+  countPlayCount,
+  insertPlayCount,
+  insertPlayLog,
+  queryAllPlayCount,
+  queryPlayCount,
+  queryPlayLogs,
+  updatePlayCount,
+  updatePlayTime,
+} from './dbHelper'
 import type { PlayCount, PlayCountKey, PlayTime } from './statements'
+import { appendPlayStatsOp, getSyncedPlayStatistics, migratePlayStatsFromDB } from './sync'
 
 /**
  * 获取播放统计
@@ -18,6 +29,7 @@ export const playCountAdd = (info: PlayCountKey) => {
   let count = queryPlayCount(info)
   if (count) updatePlayCount({ ...info, count: count.count + 1 })
   else insertPlayCount([{ ...info, count: 1, time: 0 }])
+  appendPlayStatsOp({ op: 'count', name: info.name, singer: info.singer })
 }
 
 /**
@@ -38,6 +50,8 @@ export const playTimeAdd = (info: PlayTime) => {
   let count = queryPlayCount(info)
   if (count) updatePlayTime({ ...info, time: count.time + info.time })
   else insertPlayCount([{ ...info, count: 1 }])
+  const sec = Math.round(info.time)
+  if (sec > 0) appendPlayStatsOp({ op: 'time', name: info.name, singer: info.singer, sec })
 }
 
 /**
@@ -62,4 +76,32 @@ export const playCountClear = () => {
  */
 export const playCountCount = () => {
   return countPlayCount()
+}
+
+/**
+ * 记录一次歌曲播放日志
+ */
+export const playLogAdd = (info: PlayCountKey) => {
+  insertPlayLog({
+    time: Date.now(),
+    type: 'music_play',
+    content: JSON.stringify({ name: info.name, singer: info.singer }),
+  })
+}
+
+// 听歌统计查询较重（要扫播放日志），结果缓存 5 分钟，避免每次进电台/预热都卡 DB worker
+let playStatsCache: { at: number; data: AnyListen.IPCList.PlayStatistics } | null = null
+const PLAY_STATS_CACHE_TTL = 5 * 60 * 1000
+export const invalidatePlayStatisticsCache = () => {
+  playStatsCache = null
+}
+/**
+ * 获取听歌统计信息（合并多端共享的播放记录）
+ */
+export const getPlayStatistics = (): AnyListen.IPCList.PlayStatistics => {
+  if (playStatsCache && Date.now() - playStatsCache.at < PLAY_STATS_CACHE_TTL) return playStatsCache.data
+  migratePlayStatsFromDB(queryAllPlayCount(), queryPlayLogs())
+  const data = getSyncedPlayStatistics()
+  playStatsCache = { at: Date.now(), data }
+  return data
 }

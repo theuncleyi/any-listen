@@ -20,55 +20,26 @@
   <span class="top-dot"></span>
   <span class="bottom-dot"></span>
 
-  <svg class="cover-cd" class:playing={$playerPlaying && visible} viewBox="0 0 100 100" aria-hidden="true">
-    <defs>
-      <mask id="play-detail-cd-hole">
-        <rect width="100" height="100" fill="white" />
-        <circle cx="50" cy="50" r="11.6" fill="black" />
-      </mask>
-    </defs>
-
-    <circle cx="50" cy="50" r="50" fill="var(--color-primary-light-400)" mask="url(#play-detail-cd-hole)" />
-    <foreignObject style="mix-blend-mode: multiply" x="2" y="2" width="96" height="96" mask="url(#play-detail-cd-hole)">
-      <Image src={pic} />
-    </foreignObject>
-    <circle
-      cx="50"
-      cy="50"
-      r="20"
-      style="mix-blend-mode: multiply"
-      fill="var(--color-primary-light-300-alpha-600)"
-      mask="url(#play-detail-cd-hole)"
-    />
-    <circle
-      cx="50"
-      cy="50"
-      r="11"
-      fill="none"
-      stroke="var(--color-primary-light-300)"
-      stroke-width="1.2"
-      style="mix-blend-mode: exclusion"
-      filter="drop-shadow(0 0 1 rgba(0,0,0,0.5))"
-    />
-    <circle cx="50" cy="50" r="11.6" fill="none" stroke="var(--color-primary-light-300)" stroke-width="0.4" />
-  </svg>
+  <div class="disc" class:playing={$playerPlaying && visible}>
+    <Image src={pic} />
+    <span class="disc-sheen" aria-hidden="true"></span>
+    <span class="disc-hole" aria-hidden="true"></span>
+  </div>
 </div>
 
 <style lang="less">
   .cover {
     position: relative;
+    box-sizing: border-box;
     flex: none;
     width: var(--content-width);
     aspect-ratio: 1 / 1;
-    padding: 5%;
-    contain: strict;
+    // padding: 5%;
+    contain: layout paint;
     background-color: var(--color-primary-light-300-alpha-800);
     border-radius: 6px;
     box-shadow: 0 0 6px var(--color-primary-alpha-500);
-    // box-shadow: 0 0 6px var(--color-primary-alpha-500);
-    // border-radius: 6px;
     opacity: 0.8;
-    backdrop-filter: blur(4px);
 
     .mixin-dot(@color: var(--color-primary-light-300-alpha-800)) {
       .mixin-after();
@@ -105,22 +76,54 @@
       }
     }
   }
-  .cover-cd {
-    width: 100%;
-    height: 100%;
+  .disc {
+    position: absolute;
+    inset: 5%;
+    box-sizing: border-box;
+    aspect-ratio: 1 / 1;
+    overflow: hidden;
     border-radius: 50%;
     box-shadow: 0 0 4px var(--color-primary-alpha-400);
-    animation: spin 120s linear infinite;
-    animation-play-state: paused; /* 默认暂停 */
+    animation: spin 18s linear infinite;
+    animation-play-state: paused;
 
     &.playing {
       animation-play-state: running;
     }
 
     :global(.pic) {
+      width: 100% !important;
+      height: 100% !important;
       border-radius: 50%;
       box-shadow: none;
     }
+  }
+  .disc-sheen {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: conic-gradient(
+      from 24deg,
+      transparent 0%,
+      rgb(255 255 255 / 32%) 10%,
+      transparent 22%,
+      transparent 52%,
+      rgb(255 255 255 / 18%) 64%,
+      transparent 76%
+    );
+    border-radius: 50%;
+    mix-blend-mode: screen;
+  }
+  .disc-hole {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 22%;
+    height: 22%;
+    pointer-events: none;
+    background: radial-gradient(circle, #0d0d0d 0 36%, rgb(0 0 0 / 55%) 38% 46%, transparent 48%);
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
   }
 
   @keyframes spin {

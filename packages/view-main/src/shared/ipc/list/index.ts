@@ -56,6 +56,10 @@ export const sortListMusics: AnyListen.IPC.ServerIPC['sortListMusics'] = async (
   return ipc.sortListMusics(id, list, type)
 }
 
+export const localLibraryAction: AnyListen.IPC.ServerIPC['localLibraryAction'] = async (action) => {
+  return ipc.localLibraryAction(action)
+}
+
 export const createFolderTreeList: AnyListen.IPC.ServerIPC['createFolderTreeList'] = async (rootPath, rootName) => {
   return ipc.createFolderTreeList(rootPath, rootName)
 }

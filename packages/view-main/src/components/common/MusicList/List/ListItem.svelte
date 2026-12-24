@@ -12,8 +12,12 @@
   import SvgIcon from '@/components/base/SvgIcon.svelte'
   import { t } from '@/plugins/i18n'
   import { useSettingValue } from '@/modules/setting/reactive.svelte'
+  import { saveMusicInfo, saveMusicCover } from '@/components/apis/musicEditModal'
+  import showImagePicker from '@/components/apis/imagePickerModal'
+  import StarRating from '@/components/common/StarRating.svelte'
   import MusicHeartBtn from '@/components/common/MusicHeartBtn.svelte'
-  import { LIST_IDS } from '@any-listen/common/constants'
+  import { ratingState } from '@/modules/rating/state.svelte'
+  import { setRating } from '@/modules/rating/actions'
   // console.log(querystring)
   let {
     musicinfo,
@@ -25,6 +29,7 @@
     selectedactive,
     playing,
     active,
+    favoriteColumn,
     oncontextmenu,
     onclick,
     onplay,
@@ -38,6 +43,7 @@
     selected?: boolean
     active?: boolean
     selectedactive?: boolean
+    favoriteColumn?: boolean
     oncontextmenu?: MouseEventHandler<HTMLDivElement>
     onclick: (isKey: boolean) => void
     onplay?: () => void
@@ -50,13 +56,135 @@
   // let isPlaying = $derived(isplaylist && $playInfo.index === index)
   const badgeTypes = ['primary', 'secondary', 'tertiary'] as const
 
+  let editingName = $state(false)
+  let editingSinger = $state(false)
+  let nameValue = $state('')
+  let singerValue = $state('')
+  let nameInput: HTMLInputElement | undefined = $state()
+  let singerInput: HTMLInputElement | undefined = $state()
+
+  const isMobileView = () => window.matchMedia('(max-width: 900px)').matches
+
+  const startEditName = (event: MouseEvent) => {
+    event.stopPropagation()
+    if (!musicinfo.isLocal || isMobileView()) return
+    nameValue = musicinfo.name
+    editingName = true
+    void tick().then(() => nameInput?.focus())
+  }
+
+  const startEditSinger = (event: MouseEvent) => {
+    event.stopPropagation()
+    if (!musicinfo.isLocal || isMobileView()) return
+    singerValue = musicinfo.singer
+    editingSinger = true
+    void tick().then(() => singerInput?.focus())
+  }
+
+  const commitName = async () => {
+    if (!editingName) return
+    editingName = false
+    const value = nameValue.trim()
+    if (value === musicinfo.name) return
+    if (!musicinfo.isLocal) return
+    await saveMusicInfo(musicinfo, value, musicinfo.singer)
+  }
+
+  const commitSinger = async () => {
+    if (!editingSinger) return
+    editingSinger = false
+    const value = singerValue.trim()
+    if (value === musicinfo.singer) return
+    if (!musicinfo.isLocal) return
+    await saveMusicInfo(musicinfo, musicinfo.name, value)
+  }
+
+  const handleNameKeydown = (event: KeyboardEvent) => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      event.stopPropagation()
+      void commitName()
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      editingName = false
+    }
+  }
+
+  const handleSingerKeydown = (event: KeyboardEvent) => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      event.stopPropagation()
+      void commitSinger()
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      editingSinger = false
+    }
+  }
+
+  // 触摸手势识别：只有「真正的快速单击」才当作点击；
+  // 滑动时的手指触碰、长按（呼出菜单）都不会触发点击，避免滑动/长按误触播放
+  let touchStartInfo: { x: number; y: number; time: number; moved: boolean } | null = null
+  let suppressClickUntil = 0
+  const TOUCH_MOVE_THRESHOLD = 10
+  const TOUCH_TAP_MAX_DURATION = 450
+  const handleTouchStart = (event: TouchEvent) => {
+    if (event.touches.length !== 1) {
+      touchStartInfo = null
+      return
+    }
+    const touch = event.touches[0]
+    touchStartInfo = { x: touch.clientX, y: touch.clientY, time: performance.now(), moved: false }
+  }
+  const handleTouchMove = (event: TouchEvent) => {
+    if (!touchStartInfo || event.touches.length !== 1) return
+    const touch = event.touches[0]
+    if (
+      Math.abs(touch.clientX - touchStartInfo.x) > TOUCH_MOVE_THRESHOLD ||
+      Math.abs(touch.clientY - touchStartInfo.y) > TOUCH_MOVE_THRESHOLD
+    ) {
+      touchStartInfo.moved = true
+    }
+  }
+  const handleTouchEnd = () => {
+    if (!touchStartInfo) return
+    const held = performance.now() - touchStartInfo.time
+    if (touchStartInfo.moved || held > TOUCH_TAP_MAX_DURATION) suppressClickUntil = performance.now() + 700
+    touchStartInfo = null
+  }
+  const handleTouchCancel = () => {
+    touchStartInfo = null
+    suppressClickUntil = performance.now() + 700
+  }
+
   const handleClick = (event: KeyboardEvent | Event) => {
     if ('key' in event) {
       if (event.repeat || event.key != 'Enter') return
       onclick(true)
     } else {
+      if (performance.now() < suppressClickUntil) return
       onclick(false)
     }
+  }
+
+  const handlePickCover = async (event: MouseEvent) => {
+    event.stopPropagation()
+    if (!musicinfo.isLocal || isMobileView()) return
+    const local = musicinfo
+    const singer = local.singer.trim()
+    const albumName = local.meta.albumName.trim()
+    const kind: AnyListen.IPCList.MusicImageKind = albumName ? 'album' : 'song'
+    const base = albumName || local.name
+    const query = singer ? `${base} ${singer}` : base
+    const url = await showImagePicker({
+      query,
+      kind,
+      altSearch: { query: singer || local.name, kind: 'artist' },
+    })
+    if (!url) return
+    const newPic = await saveMusicCover(local, url)
+    if (newPic) picUrl = newPic
   }
 
   let cancelLoadPic: (() => void) | undefined = undefined
@@ -89,6 +217,10 @@
   tabindex="0"
   onkeydown={handleClick}
   onclick={handleClick}
+  ontouchstart={handleTouchStart}
+  ontouchmove={handleTouchMove}
+  ontouchend={handleTouchEnd}
+  ontouchcancel={handleTouchCancel}
   {oncontextmenu}
   onmouseenter={() => (hovered = true)}
   onmouseleave={() => (hovered = false)}
@@ -115,10 +247,33 @@
         {index + 1}
       </div>
     {/if}
+    {#if hovered && musicinfo.isLocal}
+      <button class="cover-edit" aria-label={$t('music_cover__change')} onclick={handlePickCover}>
+        <SvgIcon name="edit" />
+      </button>
+    {/if}
   </div>
   <div class="list-item-cell auto name-cell">
     <div class="name-left">
-      <div class="select name" aria-label={musicinfo.name}>{musicinfo.name}</div>
+      {#if editingName}
+        <input
+          class="edit-input"
+          bind:this={nameInput}
+          bind:value={nameValue}
+          onclick={(e) => e.stopPropagation()}
+          onkeydown={handleNameKeydown}
+          onblur={() => void commitName()}
+        />
+      {:else}
+        <div class="name-row">
+          <div class="select name" aria-label={musicinfo.name}>{musicinfo.name}</div>
+          {#if hovered && musicinfo.isLocal}
+            <button class="edit-btn" aria-label={$t('user_list_music_menu__edit_info')} onclick={startEditName}>
+              <SvgIcon name="edit" />
+            </button>
+          {/if}
+        </div>
+      {/if}
       <div class="label">
         {#each sourceLabel as label, index (index)}
           <Badge {label} opacity={0.7} type={badgeTypes[index % badgeTypes.length]} />
@@ -144,19 +299,44 @@
             </Btn>
           </div>
         {/if}
-        {#if listid !== LIST_IDS.LOVE}
-          <MusicHeartBtn {musicinfo} min />
+      </div>
+    {/if}
+  </div>
+  <div class="list-item-cell singer-cell" style="flex: 0 0 22%;">
+    {#if editingSinger}
+      <input
+        class="edit-input"
+        bind:this={singerInput}
+        bind:value={singerValue}
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={handleSingerKeydown}
+        onblur={() => void commitSinger()}
+      />
+    {:else}
+      <div class="singer-row">
+        <span class="select" aria-label={musicinfo.singer}>{musicinfo.singer}</span>
+        {#if hovered && musicinfo.isLocal}
+          <button class="edit-btn" aria-label={$t('user_list_music_menu__edit_info')} onclick={startEditSinger}>
+            <SvgIcon name="edit" />
+          </button>
         {/if}
       </div>
     {/if}
   </div>
-  <div class="list-item-cell" style="flex: 0 0 22%;">
-    <span class="select" aria-label={musicinfo.singer}>{musicinfo.singer}</span>
-  </div>
-  <div class="list-item-cell" style="flex: 0 0 22%;">
+  <div class="list-item-cell album-cell" style="flex: 0 0 22%;">
     <span class="select" aria-label={musicinfo.meta.albumName}>{musicinfo.meta.albumName}</span>
   </div>
-  <div class="list-item-cell" style="flex: 0 0 9%;">
+  <div class="list-item-cell rating-cell" style="flex: 0 0 10%;">
+    {#if favoriteColumn || !musicinfo.isLocal}
+      <MusicHeartBtn musicinfo={musicinfo} min />
+    {:else}
+      <StarRating
+        value={ratingState.ratings[musicinfo.id] ?? 0}
+        onchange={(value) => void setRating(musicinfo.id, value)}
+      />
+    {/if}
+  </div>
+  <div class="list-item-cell time-cell" style="flex: 0 0 9%;">
     <span class="no-select">{musicinfo.interval || '--/--'}</span>
   </div>
 </div>
@@ -171,6 +351,7 @@
     height: 100%;
     padding: 5px;
     font-size: 13px;
+    touch-action: manipulation;
     background-color: transparent;
     border: 1px dashed transparent;
     border-radius: @radius-border;
@@ -271,6 +452,28 @@
     border-top-left-radius: @radius-border;
   }
 
+  .cover-edit {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background-color: var(--color-primary-dark-800-alpha-200);
+    color: var(--color-000);
+    cursor: pointer;
+
+    &:hover {
+      background-color: var(--color-primary-dark-800-alpha-400);
+    }
+  }
+
   // .right {
   //   flex: auto;
   //   display: flex;
@@ -294,6 +497,7 @@
 
     &.auto {
       flex: auto;
+      min-width: 0;
     }
 
     // .badge {
@@ -324,11 +528,20 @@
     text-overflow: initial;
     white-space: initial;
 
-    > .name {
-      .mixin-ellipsis-1();
-
+    .name-row {
+      display: flex;
+      flex-flow: row nowrap;
+      align-items: center;
+      gap: 4px;
       max-width: 100%;
-      padding: 2px 0;
+      min-width: 0;
+
+      .name {
+        .mixin-ellipsis-1();
+
+        max-width: 100%;
+        padding: 2px 0;
+      }
     }
 
     .label {
@@ -362,5 +575,87 @@
     flex-flow: row nowrap;
     gap: 4px;
     align-items: center;
+  }
+
+  .singer-row {
+    display: flex;
+    flex-flow: row nowrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+
+    .select {
+      .mixin-ellipsis-1();
+      min-width: 0;
+    }
+  }
+
+  .edit-btn {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background-color: transparent;
+    color: var(--color-font-label);
+    cursor: pointer;
+
+    &:hover {
+      background-color: var(--color-primary-background-hover);
+      color: var(--color-font);
+    }
+  }
+
+  .edit-input {
+    width: 100%;
+    max-width: 100%;
+    padding: 2px 4px;
+    font-size: 13px;
+    color: var(--color-font);
+    background-color: var(--color-primary-background);
+    border: 1px solid var(--color-primary-alpha-700);
+    border-radius: 4px;
+    outline: none;
+  }
+
+  @media (max-width: 900px) {
+    .container {
+      gap: 6px;
+      padding: 5px 8px;
+    }
+    .cover-edit,
+    .edit-btn {
+      display: none;
+    }
+    .singer-cell,
+    .album-cell {
+      display: none;
+    }
+    .rating-cell {
+      flex: 0 0 108px !important;
+      overflow: visible;
+    }
+    .rating-cell :global(.music-heart-btn .btn) {
+      --size: 34px;
+    }
+    .rating-cell :global(.star-rating) {
+      --star-gap: 2px;
+    }
+    .rating-cell :global(.star) {
+      width: 18px !important;
+      height: 18px !important;
+    }
+    .time-cell {
+      flex: 0 0 44px !important;
+      text-align: right;
+    }
+    // 手机端不需要行内小播放按钮（单击歌曲即播放）
+    .name-right {
+      display: none;
+    }
   }
 </style>

@@ -19,4 +19,10 @@
     min-height: 0;
     overflow: hidden;
   }
+
+  @media (max-width: 900px) {
+    .player-detail-main {
+      flex-flow: column nowrap;
+    }
+  }
 </style>

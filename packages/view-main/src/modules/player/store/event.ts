@@ -15,8 +15,8 @@ class Event extends _Event {
     this.emitEvent('inited', inited)
   }
 
-  setProgress(time: number, maxTime?: number) {
-    this.emitEvent('setProgress', time, maxTime)
+  setProgress(time: number, maxTime?: number, isRestore?: boolean) {
+    this.emitEvent('setProgress', time, maxTime, isRestore)
   }
 
   setPlaybackRate(rate: number) {

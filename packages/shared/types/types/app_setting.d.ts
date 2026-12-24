@@ -129,6 +129,21 @@ declare global {
       'player.isMediaDeviceChangedPausePlay': boolean
 
       /**
+       * 无缝衔接：下一首提前缓冲并在当前曲目结束后直接接管播放
+       */
+      'player.isGapless': boolean
+
+      /**
+       * 音量均衡：自动平衡不同歌曲的响度
+       */
+      'player.isVolumeNormalize': boolean
+
+      /**
+       * 播放器皮肤
+       */
+      'player.skin': 'gold' | 'noir' | 'jade' | 'rose' | 'dawn'
+
+      /**
        * 是否显示歌词翻译
        */
       'player.isShowLyricTranslation': boolean
@@ -560,6 +575,11 @@ declare global {
        * 文件命名方式
        */
       'download.fileName': '%name% - %singer%' | '%singer% - %name%' | '%name%'
+
+      /**
+       * 下载完成后自动导入的本地歌单 id（空表示关闭）
+       */
+      'download.autoImportListId': string
 
       /**
        * 是否启用在线资源板块

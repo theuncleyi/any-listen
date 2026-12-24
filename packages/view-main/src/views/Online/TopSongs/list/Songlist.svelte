@@ -23,8 +23,8 @@
 <div class="songlist-list">
   <div class="list-container">
     <ul {@attach verticalScrollbar({ offset: '0.22rem' })}>
-      {#each list as item (item.id)}
-        <ListItem {item} {sId} />
+      {#each list as item, index (item.id)}
+        <ListItem {item} {sId} eager={index < 12} />
       {/each}
     </ul>
   </div>

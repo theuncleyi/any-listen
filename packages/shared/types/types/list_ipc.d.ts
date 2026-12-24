@@ -166,6 +166,28 @@ declare namespace AnyListen {
       mac: (DiskSpaceInfo & { updatedAt: number; songCount: number | null }) | null
     }
 
+    interface LocalLibraryDuplicateGroup {
+      base: string
+      files: Array<{ path: string; rel: string; size: number }>
+    }
+    type LocalLibraryAction =
+      | { action: 'find_duplicates' }
+      | { action: 'delete_files'; paths: string[] }
+      | { action: 'move_files'; paths: string[]; targetFolder: string }
+      | { action: 'batch_rename'; items: Array<{ path: string; name: string; singer: string }> }
+      | { action: 'auto_covers'; items: Array<{ path: string; name: string; singer: string }> }
+      | { action: 'rename_files'; items: Array<{ path: string; fileName: string }> }
+    interface LocalLibraryResult {
+      ok: boolean
+      duplicates?: LocalLibraryDuplicateGroup[]
+      deleted?: number
+      moved?: number
+      updated?: number
+      renamed?: number
+      failed?: string[]
+      paths?: string[]
+    }
+
     type SyncMode =
       | 'merge_local_remote'
       | 'merge_remote_local'
@@ -193,6 +215,7 @@ declare namespace AnyListen {
       syncUserList: (id: string) => Promise<void>
       parseMusicMetadata: (listId: string, musicInfo: Music.MusicInfo) => Promise<Music.MusicInfo | null>
       sortListMusics: (listId: string, list: Music.MusicInfo[], type: List.SortFileType) => Promise<string[]>
+      localLibraryAction: (action: LocalLibraryAction) => Promise<LocalLibraryResult>
       createFolderTreeList: (rootPath: string, rootName: string) => Promise<string>
       updateMusicTag: (filePath: string, name: string, singer: string) => Promise<boolean>
       searchMusicImages: (query: string, kind: MusicImageKind) => Promise<MusicSearchImage[]>

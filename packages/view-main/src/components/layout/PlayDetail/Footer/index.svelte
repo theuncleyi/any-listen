@@ -4,6 +4,8 @@
   import MiddlePlayProgress from './MiddlePlayProgress.svelte'
   import PlayBtns from './PlayBtns.svelte'
   import PlayStatusText from './PlayStatusText.svelte'
+  import TogglePlayModeBtn from '@/components/common/TogglePlayModeBtn.svelte'
+  import PlaylistBtn from '@/components/common/PlaylistBtn/index.svelte'
   import { fade } from 'svelte/transition'
 
   let { introend }: { introend: boolean } = $props()
@@ -19,6 +21,12 @@
         <PlayBtns />
         <div class="side right">
           <RightControlBtns />
+        </div>
+        <div class="mobile-side">
+          <PlaylistBtn />
+        </div>
+        <div class="mobile-side right-side">
+          <TogglePlayModeBtn />
         </div>
       </div>
       <MiddlePlayProgress />
@@ -64,5 +72,60 @@
     justify-content: flex-end;
     padding-left: 16px;
     margin-left: -10px;
+  }
+
+  .mobile-side {
+    display: none;
+  }
+
+  @media (max-width: 900px) {
+    .footer {
+      height: 108px;
+    }
+    .footer-content {
+      padding: 0 14px calc(24px + env(safe-area-inset-bottom, 0px));
+    }
+    .control {
+      position: relative;
+      justify-content: center;
+    }
+    .side {
+      display: none;
+    }
+    .mobile-side {
+      position: absolute;
+      top: 50%;
+      left: 8px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      transform: translateY(-50%);
+
+      :global(.btn),
+      :global(button) {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        color: var(--color-button-font);
+        background: transparent;
+        border: none;
+      }
+      :global(.btn svg),
+      :global(button svg) {
+        width: 19px;
+        height: 19px;
+        opacity: 0.6;
+      }
+      :global(button .icon) {
+        width: 19px;
+      }
+    }
+    .mobile-side.right-side {
+      right: 8px;
+      left: auto;
+    }
   }
 </style>

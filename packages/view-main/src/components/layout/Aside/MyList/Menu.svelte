@@ -3,7 +3,7 @@
   import { t } from '@/plugins/i18n'
   import Menu, { type MenuItem, type MenuList } from '@/components/base/Menu.svelte'
   import { LIST_IDS } from '@any-listen/common/constants'
-  import { importLocalFile, importLocalFileFolder, removeUserList, syncUserList } from './action'
+  import { importFolderTree, importLocalFile, importLocalFileFolder, removeUserList, syncUserList } from './action'
   import { showListEditModal } from '@/components/apis/listEditModal'
   import { musicLibraryEvent } from '@/modules/musicLibrary/store/event'
   import { appState } from '@/modules/app/store/state'
@@ -22,6 +22,7 @@
     | 'duplicate'
     | 'local_file'
     | 'local_file_folder'
+    | 'folder_tree'
     | 'update'
     | 'sourceDetail'
     | 'import'
@@ -36,7 +37,10 @@
 
   const setMenu = () => {
     if (!info) {
-      menus = [{ action: 'create', label: $t('user_list_menu__create') }]
+      menus = [
+        { action: 'create', label: $t('user_list_menu__create') },
+        { action: 'folder_tree', label: $t('user_list_menu__import_folder_tree') },
+      ]
       return
     }
     let edit = false
@@ -99,6 +103,9 @@
         break
       case 'local_file_folder':
         void importLocalFileFolder(info!)
+        break
+      case 'folder_tree':
+        void importFolderTree()
         break
       case 'update':
         void syncUserList(info!)

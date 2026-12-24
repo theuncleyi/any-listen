@@ -3,6 +3,7 @@ import { toMD5 } from '@any-listen/nodejs'
 
 import { inertDislikeList, overwirteDislikeList, queryDislikeList } from './dbHelper'
 import type { DislikeInfo } from './statements'
+import { appendDislikeSyncOp, mergeDislikeRules } from './sync'
 
 // let dislikeInfo: AnyListen.Dislike.DislikeInfo
 
@@ -17,45 +18,46 @@ const toDBDislikeInfo = (musicInfos: string[]): DislikeInfo[] => {
   return list
 }
 
-const initDislikeList = (): AnyListen.Dislike.DislikeInfo => {
-  const dislikeInfo = {
-    // musicIds: new Set<string>(),
-    names: new Set<string>(),
-    singerNames: new Set<string>(),
-    musicNames: new Set<string>(),
-    rules: '',
-  }
+const parseRules = (rawRules: string): AnyListen.Dislike.DislikeInfo => {
+  const names = new Set<string>()
+  const singerNames = new Set<string>()
+  const musicNames = new Set<string>()
   const list: string[] = []
-  for (const item of queryDislikeList()) {
-    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-    if (!item) continue
-    let [name, singer] = item.content.split(SPLIT_CHAR.DISLIKE_NAME)
+  for (const item of rawRules.split('\n')) {
+    const rule = item.trim()
+    if (!rule) continue
+    let [name, singer] = rule.split(SPLIT_CHAR.DISLIKE_NAME)
     if (name) {
       name = name.toLowerCase().trim()
       if (singer) {
         singer = singer.toLowerCase().trim()
-        const rule = `${name}${SPLIT_CHAR.DISLIKE_NAME}${singer}`
-        dislikeInfo.names.add(rule)
-        list.push(rule)
+        const fullRule = `${name}${SPLIT_CHAR.DISLIKE_NAME}${singer}`
+        names.add(fullRule)
+        list.push(fullRule)
       } else {
-        dislikeInfo.musicNames.add(name)
+        musicNames.add(name)
         list.push(name)
       }
     } else if (singer) {
       singer = singer.toLowerCase().trim()
-      dislikeInfo.singerNames.add(singer)
+      singerNames.add(singer)
       list.push(`${SPLIT_CHAR.DISLIKE_NAME}${singer}`)
     }
   }
-
-  dislikeInfo.rules = Array.from(new Set(list)).join('\n')
-
   return {
-    names: Array.from(dislikeInfo.names),
-    singerNames: Array.from(dislikeInfo.singerNames),
-    musicNames: Array.from(dislikeInfo.musicNames),
-    rules: dislikeInfo.rules,
+    names: Array.from(names),
+    singerNames: Array.from(singerNames),
+    musicNames: Array.from(musicNames),
+    rules: Array.from(new Set(list)).join('\n'),
   }
+}
+
+const initDislikeList = (): AnyListen.Dislike.DislikeInfo => {
+  const localRules = queryDislikeList()
+    .map((item) => item?.content?.trim() ?? '')
+    .filter(Boolean)
+    .join('\n')
+  return parseRules(mergeDislikeRules(localRules))
 }
 
 /**
@@ -88,7 +90,9 @@ export const getDislikeRulesMD5 = () => {
  * @param lists 列表信息
  */
 export const dislikeInfoAdd = async (lists: AnyListen.Dislike.DislikeMusicInfo[]) => {
-  await inertDislikeList(lists.map((info) => ({ content: `${info.name}${SPLIT_CHAR.DISLIKE_NAME}${info.singer}` })))
+  const contents = lists.map((info) => `${info.name}${SPLIT_CHAR.DISLIKE_NAME}${info.singer}`)
+  await inertDislikeList(contents.map((content) => ({ content })))
+  appendDislikeSyncOp({ op: 'add', items: contents })
 }
 
 /**
@@ -97,19 +101,5 @@ export const dislikeInfoAdd = async (lists: AnyListen.Dislike.DislikeMusicInfo[]
  */
 export const dislikeInfoOverwrite = async (rules: string) => {
   await overwirteDislikeList(toDBDislikeInfo(rules.split('\n')))
+  appendDislikeSyncOp({ op: 'overwrite', rules })
 }
-
-// /**
-//  * 删除不喜欢列表
-//  * @param ids 歌曲id
-//  */
-// export const dislikeInfoRemove = (ids: string[]) => {
-//   deleteDislikeList(ids)
-// }
-
-// /**
-//  * 清空不喜欢列表
-//  */
-// export const dislikeInfoClear = () => {
-//   clearDislikeList()
-// }

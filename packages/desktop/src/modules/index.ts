@@ -9,6 +9,7 @@ import { initAppMenu } from './appMenu'
 import { initCommand } from './command'
 import { initExtension } from './extension'
 // import { initDielikeList } from './dislikeList'
+import { initFolderTreeList } from './folderTreeList'
 import { initHotKey } from './hotKey'
 import { initMusicList } from './musicList'
 // import { initUserApi } from './userApi'
@@ -26,6 +27,7 @@ export const initModules = async () => {
     initTheme(),
     initDislikeList(workers.dbService),
     initMusicList(),
+    initFolderTreeList(),
     initAppMenu(),
     initTray(),
     initExtension(),

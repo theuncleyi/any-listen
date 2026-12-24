@@ -62,6 +62,9 @@ export const play = (currentTime: number) => {
 export const pause = () => {
   lrc?.pause()
 }
+export const setTime = (currentTime: number) => {
+  lrc?.setTime(currentTime)
+}
 
 export const stop = () => {
   lrc?.setLyric('')

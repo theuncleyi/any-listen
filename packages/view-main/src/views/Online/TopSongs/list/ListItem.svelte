@@ -3,14 +3,14 @@
   import Image from '@/components/base/Image.svelte'
   import { buildTopSongsDetailUrl } from '../../TopSongs/shared.svelte'
 
-  let { item, sId }: { item: AnyListen.Resource.TopSongsItem; sId: string } = $props()
+  let { item, sId, eager = false }: { item: AnyListen.Resource.TopSongsItem; sId: string; eager?: boolean } = $props()
   let url = $derived(buildTopSongsDetailUrl({ id: item.id, sid: sId }))
 </script>
 
 <li aria-label={item.name}>
   <a class="list-item" href={url.url} {@attach link()}>
     <div class="image">
-      <Image src={item.pic} alt={item.name} />
+      <Image src={item.pic} alt={item.name} loading={eager ? 'eager' : 'lazy'} />
     </div>
     <div class="desc">
       <h4>{item.name}</h4>
@@ -44,8 +44,7 @@
       height: auto;
       aspect-ratio: 1 / 1;
       overflow: hidden;
-      background-position: center;
-      background-size: cover;
+      background: linear-gradient(135deg, var(--color-primary-light-400-alpha-800), var(--color-primary-light-300-alpha-700));
       border-radius: 4px;
       box-shadow: 0 0 2px 0 rgb(0 0 0 / 20%);
       opacity: 0.9;

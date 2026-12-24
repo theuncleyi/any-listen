@@ -4,17 +4,60 @@
   import Main from '@/components/layout/Main.svelte'
   import PlayBar from '@/components/layout/PlayBar/index.svelte'
   import PlayDetail from '@/components/layout/PlayDetail/index.svelte'
+  import RadioPage from '@/components/layout/RadioPage/index.svelte'
+  import RadioFab from '@/components/common/RadioFab.svelte'
+  import DownloadToast from '@/components/common/DownloadToast.svelte'
+  import UpdateToast from '@/components/common/UpdateToast.svelte'
+  import AudioRecoveryToast from '@/components/common/AudioRecoveryToast.svelte'
+  import { asideDrawer } from '@/modules/app/drawer.svelte'
+  import { playing } from '@/modules/player/reactive.svelte'
+  import { isShowPlayDetail } from '@/modules/playDetail/reactive.svelte'
+  import { radioState } from '@/modules/radio/state.svelte'
+  import { homeState } from '@/modules/home/state.svelte'
+  import { location, query } from '@/plugins/routes'
+
+  $effect(() => {
+    void $location
+    void $query
+    asideDrawer.open = false
+  })
+
+  $effect(() => {
+    if ($isShowPlayDetail) asideDrawer.open = false
+  })
+
+  $effect(() => {
+    if ($playing) asideDrawer.open = false
+  })
+
+  // 新首页（排行榜）：每次进入都隐藏残留的底部播放条，只有首页内主动播放才唤起
+  $effect(() => {
+    if ($location === '/') homeState.showPlayerBar = false
+  })
 </script>
 
 <div id="app-main">
   <Aside />
-  <div id="app-right">
+  <div
+    id="app-right"
+    role="presentation"
+    onclick={() => {
+      if (asideDrawer.open) asideDrawer.open = false
+    }}
+  >
     <Header />
     <Main />
   </div>
 </div>
-<PlayBar />
+{#if !radioState.active && !($location === '/' && !homeState.showPlayerBar)}
+  <PlayBar />
+{/if}
 <PlayDetail />
+<RadioPage />
+<RadioFab />
+<DownloadToast />
+<UpdateToast />
+<AudioRecoveryToast />
 
 <style lang="less">
   #app-main {

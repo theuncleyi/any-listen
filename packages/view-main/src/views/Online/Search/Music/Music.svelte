@@ -51,8 +51,9 @@
 <style lang="less">
   .online-search-music {
     display: flex;
+    flex: auto;
     flex-flow: row nowrap;
-    height: 100%;
+    min-height: 0;
     padding-top: 10px;
   }
 </style>

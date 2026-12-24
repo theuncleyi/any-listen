@@ -68,3 +68,43 @@ export const watchMusicDir = (
     await watcher.close()
   }
 }
+
+export type DirAction = 'addDir' | 'unlinkDir'
+export const watchSubDirs = (
+  dir: string,
+  callback: (action: DirAction, path: string) => void,
+  onReady: () => void,
+  onError: (message: string) => void,
+  options: {
+    persistent?: boolean
+    ignorePermissionErrors?: boolean
+  } = {}
+) => {
+  // depth: 0 只枚举 watched dir 的直接子项（不递归），用于捕获第一层子目录的增删
+  const watcher = chokidar.watch(dir, {
+    persistent: options.persistent ?? true,
+    ignoreInitial: false,
+    depth: 0,
+    usePolling: false,
+    ignorePermissionErrors: options.ignorePermissionErrors ?? false,
+  })
+
+  watcher.on('all', (event, path) => {
+    if (path === dir) return
+    if (event === 'addDir') callback('addDir', path)
+    else if (event === 'unlinkDir') callback('unlinkDir', path)
+  })
+
+  watcher.on('ready', () => {
+    onReady()
+  })
+
+  watcher.on('error', (error) => {
+    console.error('Watcher error:', error)
+    onError(error instanceof Error ? error.message : String(error))
+  })
+
+  return async () => {
+    await watcher.close()
+  }
+}

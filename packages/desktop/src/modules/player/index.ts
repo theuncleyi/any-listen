@@ -3,6 +3,7 @@ import {
   getPlayMusicInfo,
   initPlayer as initPlayerModule,
   playerEvent,
+  recordMusicPlay,
   setPlayInfo,
   setPlayMusic,
   setPlayMusicInfo,
@@ -86,11 +87,7 @@ export const initPlayer = async () => {
         prevCollectStatus = isCollect
         playerEvent.collectStatus(isCollect)
       })
-      // TODO play count
-      // let mInfo = getMusicInfo(targetMusic.musicInfo)
-      // workers.dbService.playCountAdd({ name: mInfo.name, singer: mInfo.singer })
-      // await musicListEvent.list_update_play_count(targetMusic.listId, targetMusic.musicInfo.name, targetMusic.musicInfo.singer)
-      // workers.dbService.updateMetadataPlayCount()
+      recordMusicPlay(targetMusic.musicInfo)
     }
     if (prevMusic && prevMusic.itemId != targetMusic?.itemId && prevMusic.playLater) {
       void playerEvent.playListAction({ action: 'remove', data: [prevMusic.itemId] })

@@ -1,8 +1,10 @@
 import { Buffer } from 'node:buffer'
 import crypto from 'node:crypto'
+import { createRequire } from 'node:module'
 import { env } from 'node:process'
 
-import { minify } from '@swc/html'
+const require = createRequire(import.meta.url)
+const { minify } = require('@swc/html')
 
 /**
  * HTML plugin for Vite that allows injecting data and tags into the HTML.

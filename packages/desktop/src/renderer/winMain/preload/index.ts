@@ -7,6 +7,7 @@ import { createMainCall } from '@/shared/ipc/renderer'
 import { createClientApp, createExposeApp } from './app'
 import { createClientData } from './data'
 import { createClientDislike, createExposeDislike } from './dislike'
+import { createClientDownload, createExposeDownload } from './download'
 import { createClientExtension, createExposeExtension } from './extension'
 import { createClientHotkey, createExposeHotkey } from './hotkey'
 import { createClientList, createExposeList } from './list'
@@ -48,6 +49,7 @@ const connectIPCService: AnyListen.IPC.ConnectIPCSrivice = ({ onConnected, clien
     ...createExposeHotkey(clientCall),
     ...createExposeList(clientCall),
     ...createExposeDislike(clientCall),
+    ...createExposeDownload(clientCall),
     ...createExposeTheme(clientCall),
     ...createExposeExtension(clientCall),
     ...createExposeSync(clientCall),
@@ -62,6 +64,7 @@ const connectIPCService: AnyListen.IPC.ConnectIPCSrivice = ({ onConnected, clien
     ...createClientHotkey(mainCall),
     ...createClientList(mainCall),
     ...createClientMusic(mainCall),
+    ...createClientDownload(mainCall),
     ...createClientResource(mainCall),
     ...createClientDislike(mainCall),
     ...createClientTheme(mainCall),

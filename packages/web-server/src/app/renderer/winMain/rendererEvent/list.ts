@@ -6,6 +6,7 @@ import {
   getListMusics,
   getListScrollInfo,
   getMusicExistListIds,
+  localLibraryAction,
   onMusicListAction,
   parseMusicMetadata,
   saveListScrollPosition,
@@ -64,6 +65,9 @@ export const createExposeList = () => {
     },
     async sortListMusics(event, id, list, type) {
       return sortListMusics(id, list, type)
+    },
+    async localLibraryAction(event, action) {
+      return localLibraryAction(action)
     },
     async getMusicRatings(event) {
       return workers.dbService.getMusicRatings()

@@ -57,5 +57,44 @@ export const createClientList = (main: MainCall) => {
     async sortListMusics(id, list, type) {
       return main.sortListMusics(id, list, type)
     },
+    async localLibraryAction(action) {
+      return main.localLibraryAction(action)
+    },
+    async createFolderTreeList(rootPath, rootName) {
+      return main.createFolderTreeList(rootPath, rootName)
+    },
+    async updateMusicTag(filePath, name, singer) {
+      return main.updateMusicTag(filePath, name, singer)
+    },
+    async searchMusicImages(query, kind) {
+      return main.searchMusicImages(query, kind)
+    },
+    async getArtistImages() {
+      return main.getArtistImages()
+    },
+    async setArtistImage(name, imageUrl) {
+      return main.setArtistImage(name, imageUrl)
+    },
+    async setMusicCover(filePath, imageUrl) {
+      return main.setMusicCover(filePath, imageUrl)
+    },
+    async getMusicRatings() {
+      return main.getMusicRatings()
+    },
+    async setMusicRating(musicId, rating) {
+      return main.setMusicRating(musicId, rating)
+    },
+    async getPlayStatistics() {
+      return main.getPlayStatistics()
+    },
+    async getRadioSoftSignals() {
+      return main.getRadioSoftSignals()
+    },
+    async updateRadioSoftSignal(action) {
+      return main.updateRadioSoftSignal(action)
+    },
+    async getDownloadedSongs() {
+      return main.getDownloadedSongs()
+    },
   } satisfies Partial<AnyListen.IPC.ServerIPC>
 }

@@ -1,6 +1,7 @@
 import type { DBSeriveTypes } from '../worker/utils'
 import { initPlayerEvent, playerEvent } from './event'
 import { initPlayTimeStore } from './playTimeStore'
+import { initPlayStats } from './playStats'
 
 // let dbService: DBSeriveTypes
 
@@ -21,6 +22,7 @@ export const initPlayer = (_dbService: DBSeriveTypes, dataPath: string) => {
   // dbService = _dbService
   initPlayerEvent(_dbService)
   initPlayTimeStore(dataPath)
+  initPlayStats()
 }
 
 export const onPlayListAction = (listAction: (action: AnyListen.IPCPlayer.PlayListAction) => Promise<void>): (() => void) => {
@@ -45,4 +47,5 @@ export {
 }
 
 export { getPlayInfo, setPlayInfo, setPlayMusic, setPlayTime } from './playInfo'
+export { recordMusicPlay } from './playStats'
 export { getPlayMusicInfo, setPlayMusicInfo } from './state'

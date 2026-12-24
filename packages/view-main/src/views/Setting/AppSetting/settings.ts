@@ -224,6 +224,28 @@ export const settings: SettingListSection[] = [
         name: 'settings.player.show_task_progress',
         type: 'boolean',
       },
+      {
+        field: 'player.isGapless',
+        name: 'settings.player.gapless',
+        type: 'boolean',
+      },
+      {
+        field: 'player.isVolumeNormalize',
+        name: 'settings.player.volume_normalize',
+        type: 'boolean',
+      },
+      {
+        field: 'player.skin',
+        name: 'settings.player.skin',
+        type: 'radio',
+        enum: [
+          { value: 'gold', name: 'settings.player.skin_gold' },
+          { value: 'noir', name: 'settings.player.skin_noir' },
+          { value: 'jade', name: 'settings.player.skin_jade' },
+          { value: 'rose', name: 'settings.player.skin_rose' },
+          { value: 'dawn', name: 'settings.player.skin_dawn' },
+        ] satisfies Array<{ value: AnyListen.AppSetting['player.skin']; name: keyof Message }>,
+      },
       import.meta.env.VITE_IS_MAC
         ? {
             field: 'player.isShowStatusBarLyric',

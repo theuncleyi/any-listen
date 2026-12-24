@@ -1,3 +1,5 @@
+export * from './artistImages'
+export * from './ratings'
 export * from './playCount'
 export * from './playHistoryList'
 export * from './playInfo'

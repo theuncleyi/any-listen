@@ -1,5 +1,6 @@
 import { arrPush, arrUnshift } from '@any-listen/common/utils'
 
+import { addDownloadedSongs, clearDownloadedSongs, removeDownloadedSongs } from '../../../../downloadedSongs'
 import { clearDownloadList, deleteDownloadList, inertDownloadList, queryDownloadList, updateDownloadList } from './dbHelper'
 
 let list: AnyListen.Download.ListItem[]
@@ -8,17 +9,17 @@ const toDBDownloadInfo = (musicInfos: AnyListen.Download.ListItem[], offset = 0)
   return musicInfos.map((info, index) => {
     return {
       id: info.id,
-      isComplate: info.isComplate ? 1 : 0,
+      is_complate: info.isComplate ? 1 : 0,
       status: info.status,
-      statusText: info.statusText,
+      status_text: info.statusText,
       progress_downloaded: info.downloaded,
       progress_total: info.total,
       url: info.metadata.url,
       quality: info.metadata.quality,
       ext: info.metadata.ext,
-      fileName: info.metadata.fileName,
-      filePath: info.metadata.filePath,
-      musicInfo: JSON.stringify(info.metadata.musicInfo),
+      file_name: info.metadata.fileName,
+      file_path: info.metadata.filePath,
+      music_info: JSON.stringify(info.metadata.musicInfo),
       position: offset + index,
     }
   })
@@ -26,15 +27,15 @@ const toDBDownloadInfo = (musicInfos: AnyListen.Download.ListItem[], offset = 0)
 
 const initDownloadList = () => {
   list = queryDownloadList().map((item) => {
-    const musicInfo = JSON.parse(item.musicInfo) as AnyListen.Music.MusicInfoOnline
+    const musicInfo = JSON.parse(item.music_info) as AnyListen.Music.MusicInfoOnline
     return {
       id: item.id,
-      isComplate: item.isComplate == 1,
+      isComplate: item.is_complate == 1,
       status: item.status,
-      statusText: item.statusText,
+      statusText: item.status_text,
       downloaded: item.progress_downloaded,
       total: item.progress_total,
-      progress: item.progress_total ? parseInt((item.progress_downloaded / item.progress_total).toFixed(2)) * 100 : 0,
+      progress: item.progress_total ? Math.round((item.progress_downloaded / item.progress_total) * 100) : 0,
       speed: '',
       writeQueue: 0,
       metadata: {
@@ -42,8 +43,8 @@ const initDownloadList = () => {
         url: item.url,
         quality: item.quality,
         ext: item.ext,
-        fileName: item.fileName,
-        filePath: item.filePath,
+        fileName: item.file_name,
+        filePath: item.file_path,
       },
     }
   })
@@ -83,6 +84,13 @@ export const downloadInfoSave = (
     inertDownloadList(toDBDownloadInfo(downloadInfos, list.length), [])
     arrPush(list, downloadInfos)
   }
+  addDownloadedSongs(
+    downloadInfos.map((item) => ({
+      id: item.id,
+      name: item.metadata.musicInfo.name ?? '',
+      singer: item.metadata.musicInfo.singer ?? '',
+    }))
+  )
 }
 
 /**
@@ -112,6 +120,7 @@ export const downloadInfoRemove = (ids: string[]) => {
     const idSet = new Set<string>(ids)
     list = list.filter((task) => !idSet.has(task.id))
   }
+  removeDownloadedSongs(ids)
 }
 
 /**
@@ -119,4 +128,5 @@ export const downloadInfoRemove = (ids: string[]) => {
  */
 export const downloadInfoClear = () => {
   clearDownloadList()
+  clearDownloadedSongs()
 }

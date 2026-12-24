@@ -1,13 +1,62 @@
 import { playerEvent } from '@/modules/player/store/event'
 import { playerState } from '@/modules/player/store/state'
 
-import { checkReplenishRadioQueue } from './actions'
+import { checkReplenishRadioQueue, prefetchUpcomingRadioAudio, resetRadioRuntimeHeartbeat, warmupRadio } from './actions'
+import { recordRecentPlayed, recordSongOutcome } from './feedback'
 import { initSessionSignals } from './sessionSignals'
 import { radioState } from './state.svelte'
 
+let prefetchTimer: number | null = null
+let warmupWaitTimer: number | null = null
+let warmupLoopTimer: number | null = null
+// App 启动预热：等播放器连接就绪后后台预热曲库缓存/探源/候选池，之后每 8 分钟刷新一次
+const startWarmup = () => {
+  let tries = 0
+  warmupWaitTimer = window.setInterval(() => {
+    tries++
+    if (playerState.inited) {
+      if (warmupWaitTimer != null) window.clearInterval(warmupWaitTimer)
+      warmupWaitTimer = null
+      void warmupRadio()
+      warmupLoopTimer = window.setInterval(() => {
+        if (!playerState.inited) return
+        void warmupRadio()
+      }, 8 * 60 * 1000)
+    } else if (tries > 120 && warmupWaitTimer != null) {
+      window.clearInterval(warmupWaitTimer)
+      warmupWaitTimer = null
+    }
+  }, 1000)
+}
 export const initRadio = () => {
+  startWarmup()
+  // 听歌反馈闭环：记录每首歌实际播放了多久（完整听完→加权，几秒切走→降权）
+  let lastTrack: AnyListen.Music.MusicInfo | null = null
+  let lastProgress = 0
+  let lastMaxTime = 0
+  playerEvent.on('setProgress', (time: number, maxTime?: number) => {
+    lastProgress = time
+    if (maxTime != null) lastMaxTime = maxTime
+  })
   // 用户切到别的列表/歌曲播放后，退出电台状态；电台内切歌时检查队列剩余并触发补给
   playerEvent.on('musicChanged', () => {
+    // 结算上一首歌的听歌反馈
+    if (lastTrack && lastMaxTime > 0 && lastProgress > 0) {
+      recordSongOutcome(lastTrack, lastProgress, lastMaxTime)
+    }
+    lastTrack = playerState.playMusicInfo?.musicInfo ?? null
+    lastProgress = 0
+    lastMaxTime = 0
+    // 近期已听保护：电台里放过的歌 24 小时内不再推荐
+    if (lastTrack && String(playerState.playInfo.listId ?? '').startsWith('radio_')) {
+      recordRecentPlayed(lastTrack)
+      // 首首秒开：切歌 1.8 秒后后台把下一首音频预热进 VPS 缓存
+      if (prefetchTimer != null) window.clearTimeout(prefetchTimer)
+      prefetchTimer = window.setTimeout(() => {
+        prefetchTimer = null
+        void prefetchUpcomingRadioAudio()
+      }, 1800)
+    }
     // 玩家初始化时恢复上次曲目触发的 musicChanged 不是用户操作，不能据此关掉刚启动的电台
     if (!playerState.inited) return
     if (!radioState.active) return
@@ -15,9 +64,14 @@ export const initRadio = () => {
       checkReplenishRadioQueue()
       return
     }
+    console.log('[radio] deactivate by musicChanged', playerState.playInfo.listId)
     radioState.active = false
     radioState.open = false
-    radioState.seedOpen = false
+    radioState.building = false
+    radioState.heartbeat = false
+    radioState.heartbeatSong = null
+    radioState.heartbeatClues = []
+    resetRadioRuntimeHeartbeat()
   })
   // 放在后面注册：先让上面的监听更新 active 状态，再让会话信号记录逻辑判断
   initSessionSignals()

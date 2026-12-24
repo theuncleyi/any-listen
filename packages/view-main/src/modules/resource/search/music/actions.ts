@@ -1,5 +1,7 @@
 import { musicSearch } from '@/shared/ipc/resource'
 
+import { withTimeout } from '../utils'
+
 import { musicState } from './state'
 
 const CACHE_TIME = 60 * 60_000 * 6 // 6 hours
@@ -133,7 +135,7 @@ export const search = (
   const cacheListInfo = getCachedListInfo(extensionId, source, page, limit, name)
   if (cacheListInfo?.[0]) {
     return {
-      promise: cacheListInfo[0],
+      promise: withTimeout(cacheListInfo[0]),
       total: cacheListInfo[1],
     }
   }
@@ -150,7 +152,7 @@ export const search = (
   })
   setCachedListInfo(extensionId, source, page, limit, name, promise)
   return {
-    promise,
+    promise: withTimeout(promise),
     total: cacheListInfo?.[1] ?? 0,
   }
 }

@@ -32,17 +32,18 @@
   let domBtn = $state<HTMLElement | null>(null)
 
   const handleShowPopup = (evt: MouseEvent) => {
+    evt.stopPropagation()
     if (visible) {
-      evt.stopPropagation()
-      if (autoshow) return
-      handlMsLeave()
-    } else {
-      handlMsEnter()
+      // 再次点击同一按钮：收起已展开的弹层
+      if (timeout) {
+        clearTimeout(timeout)
+        timeout = null
+      }
+      visible = false
+      onvisible?.(visible)
+      return
     }
-    // setTimeout(() => {
-    //   // if (!)
-    //   visible.value = !visible.value
-    // }, 50)
+    handlMsEnter()
   }
 
   let timeout: number | null = null
@@ -75,6 +76,27 @@
     visible = false
     onvisible?.(visible)
   }
+
+  // 点击弹层/按钮以外的区域时收起（手机端没有 hover/mouseleave 可用）
+  $effect(() => {
+    if (!visible) return
+    const handleDocClick = (event: MouseEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (domBtn?.contains(target)) return
+      if ((target as Element).closest?.('.popup')) return
+      if (timeout) {
+        clearTimeout(timeout)
+        timeout = null
+      }
+      visible = false
+      onvisible?.(visible)
+    }
+    document.addEventListener('click', handleDocClick, true)
+    return () => {
+      document.removeEventListener('click', handleDocClick, true)
+    }
+  })
 </script>
 
 <button

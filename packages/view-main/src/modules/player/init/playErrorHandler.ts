@@ -1,7 +1,11 @@
+import { showNotify } from '@/components/apis/notify'
 import { onRelease } from '@/modules/app/shared'
 import { settingState } from '@/modules/setting/store/state'
 import { i18n } from '@/plugins/i18n'
 import { createUnsubscriptionSet } from '@/shared'
+
+import { getReadyState } from '@/plugins/player'
+import { getSongPlatform, recordPlatformResult } from '@/modules/radio/platformHealth'
 
 import { onPlayerCreated } from '../shared'
 import { setMusicUrl, setStatusText, skipNext } from '../store/actions'
@@ -24,16 +28,25 @@ const startLoadingTimeout = () => {
       return
     }
 
+    // 音频数据已就绪却还是暂停：通常是 iOS Safari 自动播放被拦（需要一次触摸手势），
+    // 这不是死链，不要刷新/跳歌，提示用户轻触屏幕即可
+    if (getReadyState() >= 2) {
+      showNotify(i18n.t('player__tap_to_play'), 3)
+      startLoadingTimeout()
+      return
+    }
+
     // 如果加载超时，则尝试刷新URL
     if (prevTimeoutId == playerState.musicInfo.id) {
       prevTimeoutId = null
+      recordPlatformResult(getSongPlatform(playerState.playMusicInfo?.musicInfo), false, true)
       void skipNext(true)
     } else {
       prevTimeoutId = playerState.musicInfo.id
       // TODO
       if (playerState.playMusicInfo) setMusicUrl(playerState.playMusicInfo.musicInfo, true)
     }
-  }, 25000)
+  }, 12000)
 }
 const clearLoadingTimeout = () => {
   if (!loadingTimeout) return
@@ -56,7 +69,7 @@ const addDelayNextTimeout = () => {
       return
     }
     void skipNext(true)
-  }, 5000)
+  }, 2000)
 }
 
 const handleLoadeddata = () => {
@@ -84,8 +97,14 @@ const handleError = (errCode?: number) => {
   clearLoadingTimeout()
   if (!playerState.playing) return
   // if (!isEmpty()) stop()
-  if (playerState.playMusicInfo && errCode !== 1 && retryNum < 2) {
-    // 若音频URL无效则尝试刷新2次URL
+  if (
+    playerState.playMusicInfo &&
+    errCode !== 1 &&
+    retryNum < 2 &&
+    !/source not found|no source/i.test(String(playerState.statusText ?? ''))
+  ) {
+    // 若音频URL无效则尝试刷新1次URL（刷新后仍失败则立即跳到下一首，避免电台卡在死链上）
+    // 「找不到源」直接跳过，不做无意义刷新
     // console.log(this.retryNum)
     retryNum++
     setMusicUrl(playerState.playMusicInfo.musicInfo, true)
@@ -94,6 +113,7 @@ const handleError = (errCode?: number) => {
   }
 
   if (settingState.setting['player.autoSkipOnError']) {
+    recordPlatformResult(getSongPlatform(playerState.playMusicInfo?.musicInfo), false, true)
     if (document.hidden) {
       console.warn('error skip to next')
       void skipNext(true)

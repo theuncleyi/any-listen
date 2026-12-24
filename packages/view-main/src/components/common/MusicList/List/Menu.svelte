@@ -12,7 +12,11 @@
   import { showMusicSortModal } from './components/MusicSortModal'
   import { editMusicInfo } from '@/components/apis/musicEditModal'
   import { upgradeMusicToSQ } from '@/modules/sqUpgrade'
-  import { startRadio } from '@/modules/radio/actions'
+  import { startHeartbeatRadio, addHeartbeatClues } from '@/modules/radio/actions'
+  import showDownloadFolderModal from '@/components/apis/downloadFolderModal'
+  import { getDownloadFolders } from '@/shared/ipc/download'
+  import { localLibraryAction, syncUserList } from '@/shared/ipc/list'
+  import { showNotify } from '@/components/apis/notify'
 
   type ListType = 'default' | AnyListen.List.UserListType
   let {
@@ -49,7 +53,9 @@
     | 'remove'
     | 'editInfo'
     | 'upgradeSQ'
-    | 'radioSeed'
+    | 'heartbeat'
+    | 'heartbeatClue'
+    | 'moveFolder'
   let menuVisible = $state.raw(false)
   let menuLocation = $state.raw({ x: 0, y: 0 })
   let menus = $state.raw<MenuList<MenuType>>([])
@@ -63,14 +69,26 @@
     const localList = deviceid != null
     const notLocalList = localList && deviceid != appState.machineId
     const notLocalMusic = notLocalList || selectInfo.musicInfo.meta.deviceId != appState.machineId
+    const hasSelected = selectInfo.selectedList.length > 0
+    const selectedOnline = selectInfo.selectedList.filter((m) => !m.isLocal)
+    const canDownload = hasSelected ? selectedOnline.length > 0 : !selectInfo.musicInfo.isLocal
     const newMenu: Array<MenuList<MenuType>[number] | false> = [
       { action: 'play', label: $t('user_list_music_menu__play') },
       { action: 'playLater', label: $t('user_list_music_menu__play_later') },
-      selectInfo.musicInfo.isLocal && { action: 'radioSeed', label: $t('radio__seed_from_music') },
+      { action: 'heartbeat', label: $t('radio__heartbeat_from_music') },
+      { action: 'heartbeatClue', label: $t('radio__heartbeat_add_clue') },
       null,
-      !selectInfo.musicInfo.isLocal && { action: 'download', label: $t('user_list_music_menu__download') },
+      canDownload && {
+        action: 'download',
+        label: hasSelected
+          ? $t('user_list_music_menu__download_selected', { num: selectedOnline.length })
+          : $t('user_list_music_menu__download'),
+      },
       { action: 'addTo', label: $t('user_list_music_menu__add_to') },
       local && !localList && { action: 'moveTo', label: $t('user_list_music_menu__move_to') },
+      local &&
+        selectInfo.musicInfo.isLocal &&
+        !notLocalMusic && { action: 'moveFolder', label: $t('user_list_music_menu__move_folder') },
       local && { action: 'sort', label: $t('user_list_music_menu__sort') },
       local &&
         !(['local', 'remote'] as ListType[]).includes(type) && {
@@ -118,13 +136,39 @@
     menuVisible = true
   }
 
+  const moveFilesToFolder = async () => {
+    const musics = selectInfo.selectedList.length ? selectInfo.selectedList : [selectInfo.musicInfo]
+    const paths = musics
+      .map((m) => (m.isLocal ? (m.meta as { filePath?: string }).filePath : undefined))
+      .filter((p): p is string => !!p)
+    if (!paths.length) {
+      showNotify('当前歌曲没有本地文件路径', 3)
+      return
+    }
+    const folders = (await getDownloadFolders().catch(() => null))?.folders ?? []
+    const folder = await showDownloadFolderModal(folders)
+    if (folder == null) return
+    try {
+      const res = await localLibraryAction({ action: 'move_files', paths, targetFolder: folder })
+      if (res.moved || res.ok) {
+        showNotify(`已移动 ${res.moved ?? 0} 个文件到「${folder || '根目录'}」`, 3)
+      } else {
+        showNotify(`移动失败：${res.failed?.[0] ?? '未知错误'}`, 4)
+      }
+      await syncUserList(selectInfo.listId).catch(() => {})
+      window.dispatchEvent(new Event('anylisten-local-list-refresh'))
+    } catch (err) {
+      showNotify(`移动失败：${(err as Error).message}`, 4)
+    }
+  }
+
   const handleClick = (menu: NonNullable<(typeof menus)[number]>) => {
     switch (menu.action) {
       case 'play':
         void onplay?.(selectInfo.musicInfo)
         break
       case 'download':
-        void downloadMusic(selectInfo.musicInfo)
+        void downloadMusic(selectInfo.musicInfo, selectInfo.listId, selectInfo.selectedList)
         break
       case 'playLater':
         void playMusicLater(
@@ -181,8 +225,14 @@
       case 'upgradeSQ':
         void upgradeMusicToSQ(selectInfo.musicInfo as AnyListen.Music.MusicInfoLocal)
         break
-      case 'radioSeed':
-        void startRadio(selectInfo.musicInfo)
+      case 'heartbeat':
+        void startHeartbeatRadio(selectInfo.musicInfo)
+        break
+      case 'heartbeatClue':
+        void addHeartbeatClues([selectInfo.musicInfo])
+        break
+      case 'moveFolder':
+        void moveFilesToFolder()
         break
       case 'toggleSource':
         void showMusicToggleModal(selectInfo.musicInfo, selectInfo.listId)

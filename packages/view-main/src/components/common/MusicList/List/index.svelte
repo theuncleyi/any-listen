@@ -16,6 +16,7 @@
   import ListSortModal from './components/ListSortModal.svelte'
   import { appEvent } from '@/modules/app/store/event'
   import { getListMetaInfo } from '../shared'
+  import { LIST_IDS } from '@any-listen/common/constants'
 
   let {
     source,
@@ -44,6 +45,8 @@
   let playingIndex = $derived(
     $playMusicInfo?.listId == listinfo.id ? list.findIndex((m) => m.id == $playMusicInfo.musicInfo.id) : -1
   )
+  // 在线列表没有评分，该列改成收藏（爱心）按钮；收藏列表本身也显示收藏列
+  let favoriteColumn = $derived(source !== 'local' || listinfo.id == LIST_IDS.LOVE)
   let listItemHeight = useListItemHeight(3.2)
   let picwidth = $derived(listItemHeight.val * 0.8)
   let picStyle = $derived(`height:${picwidth}px; width:${picwidth}px;`)
@@ -89,6 +92,12 @@
     },
   })
 
+  // 手机端本地歌曲列表（已下载歌曲）：单击即播放，无需双击 / 小播放按钮
+  const isMobileTouchDevice = () =>
+    typeof window !== 'undefined' &&
+    (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(max-width: 900px)').matches)
+  const isLocalMusicList = $derived(source === 'local' && listinfo.type === 'local')
+
   let menu = $state<ComponentExports<typeof Menu> | null>(null)
   $effect(() => {
     if (multimode) {
@@ -133,6 +142,7 @@
 <Header
   {multimode}
   {picwidth}
+  {favoriteColumn}
   selectall={list.length > 0 && select.list.length == list.length}
   disabledselect={!list.length}
   onselectall={(all) => {
@@ -154,6 +164,7 @@
           musicinfo={item}
           listid={listinfo.id}
           {source}
+          {favoriteColumn}
           active={activeIndex == index}
           selected={select.list.includes(item)}
           selectedactive={hotkey.isShiftDown && select.selectIndex == index}
@@ -182,9 +193,13 @@
               select.handleSelect(index)
             } else {
               select.setSelectIndex(index)
-              void musicClick(list, listinfo.id, item, source, getListMetaInfo(listinfo))
-              if (isKey) {
+              if (isLocalMusicList && !isKey && isMobileTouchDevice()) {
+                void playMusic(listinfo.id, list, item, source, getListMetaInfo(listinfo))
+              } else {
                 void musicClick(list, listinfo.id, item, source, getListMetaInfo(listinfo))
+                if (isKey) {
+                  void musicClick(list, listinfo.id, item, source, getListMetaInfo(listinfo))
+                }
               }
             }
           }}

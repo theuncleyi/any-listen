@@ -59,6 +59,9 @@ export const createClientList = (ipcSocket: IPCSocket) => {
     async sortListMusics(id, list, type) {
       return ipcSocket.remoteQueueList.sortListMusics(id, list, type)
     },
+    async localLibraryAction(action) {
+      return ipcSocket.remoteQueueList.localLibraryAction(action)
+    },
     async getMusicRatings() {
       return ipcSocket.remoteQueueList.getMusicRatings()
     },

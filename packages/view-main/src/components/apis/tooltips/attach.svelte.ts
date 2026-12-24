@@ -5,6 +5,7 @@ import { appEvent } from '@/modules/app/store/event'
 import { debounce } from '@/shared'
 
 import App from './App.svelte'
+import { isTooltipDisabled } from './shared'
 
 // export const showTooltips = (position: Position, message: string, autoCloseTime?: number) => {
 //   let isShow = false
@@ -36,6 +37,7 @@ import App from './App.svelte'
 
 export const tooltip = ({ delay = 0 }: { delay?: number } = {}) => {
   return (dom: HTMLElement) => {
+    if (isTooltipDisabled()) return
     let instance: ComponentExports<typeof App> | null
     let prevTips = ''
     let prevX = 0
@@ -53,7 +55,7 @@ export const tooltip = ({ delay = 0 }: { delay?: number } = {}) => {
     }
 
     const handleShowTips = (event: MouseEvent, update = false) => {
-      if (isDraging) return
+      if (isDraging || isTooltipDisabled()) return
       let msg: string
       if (!prevTips || update) {
         msg = getTips()?.trim() ?? ''
@@ -93,7 +95,7 @@ export const tooltip = ({ delay = 0 }: { delay?: number } = {}) => {
     }
 
     const updateTips = (event: MouseEvent) => {
-      if (isDraging) return
+      if (isDraging || isTooltipDisabled()) return
       if (!instance) {
         showTips(event, true)
         return

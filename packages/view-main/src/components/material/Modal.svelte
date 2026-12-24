@@ -264,4 +264,19 @@
       }
     }
   }
+
+  @media (max-width: 900px) {
+    .modal {
+      place-items: stretch stretch;
+    }
+    .content {
+      width: 100% !important;
+      max-width: 100% !important;
+      height: 100% !important;
+      max-height: 100% !important;
+      min-width: 0 !important;
+      min-height: 0 !important;
+      border-radius: 0;
+    }
+  }
 </style>

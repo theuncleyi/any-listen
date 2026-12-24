@@ -20,16 +20,33 @@ import { songlistDetailAll } from '@/modules/resource/songlist/detail/actions'
 import { topSongsDetailAll } from '@/modules/resource/topSongs/detail/actions'
 import { settingState } from '@/modules/setting/store/state'
 import { i18n } from '@/plugins/i18n'
-import { getSrc, isEmpty, releasePlayer, setPause, setPlay, setResource, setStop } from '@/plugins/player'
+import {
+  fadeInTrack,
+  getSrc,
+  hasGaplessPrepared,
+  isEmpty,
+  releasePlayer,
+  setPause,
+  setPlay,
+  setResource,
+  setStop,
+  takeOverGapless,
+} from '@/plugins/player'
 import { parseInterval } from '@/shared'
+import { cacheOnlineTrackInBackground, getOfflineTrackUrl } from '@/modules/offlineCache/audioCache'
 
 import * as commit from './commit'
 import { playerEvent } from './event'
 import { setPlayListMusic, setPlayListMusicPlayed, setPlayListMusicUnplayedAll } from './listRemoteAction'
+import { getSongPlatform, recordPlatformResult } from '@/modules/radio/platformHealth'
+
 import { addPlayHistoryList, getMusicLyric, getMusicPic, getMusicUrl, setPlayHistoryList } from './playerRemoteAction'
 import { playerState } from './state'
 
 let gettingUrlId = ''
+// 当前音频元素里实际装着的那首歌的 id：暂停状态下切歌只更新了播放信息没换音频源，
+// 恢复播放时必须据此判断是否需要重新加载新歌，否则会续播上一首
+let loadedMusicId = ''
 let listPlaySeq = 0
 export const getListPlaySeq = () => listPlaySeq
 let listPlayChain: Promise<void> = Promise.resolve()
@@ -110,6 +127,7 @@ const getMusicPlayUrl = async (
 
   return getMusicUrl({ musicInfo, isRefresh })
     .then(({ url }) => {
+      recordPlatformResult(getSongPlatform(musicInfo), true)
       console.log('url', url)
       if (diffCurrentMusicInfo(musicInfo)) return null
       // console.log(url)
@@ -123,8 +141,12 @@ const getMusicPlayUrl = async (
 
       // if (err.message == requestMsg.tooManyRequests) return delayRetry(musicInfo, isRefresh)
 
-      if (!isRetryed) return getMusicPlayUrl(musicInfo, isRefresh, true)
+      // 「找不到源」是确定性失败，重试一次也一样，直接抛出让上层快速跳过
+      if (!isRetryed && !/source not found|no source/i.test(err.message)) {
+        return getMusicPlayUrl(musicInfo, isRefresh, true)
+      }
 
+      recordPlatformResult(getSongPlatform(musicInfo), false, true)
       throw err
     })
 }
@@ -132,16 +154,59 @@ const getMusicPlayUrl = async (
 export const setMusicUrl = (musicInfo: AnyListen.Music.MusicInfo, isRefresh?: boolean) => {
   // if (settingState.setting['player.autoSkipOnError']) addLoadTimeout()
   if (!playerState.playing || !diffCurrentMusicInfo(musicInfo)) return
+  // 无缝衔接：下一首已在备用音频元素里预缓冲就绪，直接接管，不再走取链/重新加载
+  if (hasGaplessPrepared(musicInfo.id)) {
+    if (takeOverGapless()) {
+      gettingUrlId = musicInfo.id
+      loadedMusicId = musicInfo.id
+      if (playerState.playing) setPlay()
+      gettingUrlId = ''
+      return
+    }
+  }
   // if (cancelDelayRetry) cancelDelayRetry()
   gettingUrlId = musicInfo.id
-  void getMusicPlayUrl(musicInfo, isRefresh)
+  const offlineFirst = !musicInfo.isLocal && typeof navigator !== 'undefined' && navigator.onLine === false
+  const resolveUrl = async (): Promise<string | null> => {
+    if (offlineFirst) {
+      const blobUrl = await getOfflineTrackUrl(musicInfo.id).catch(() => null)
+      if (blobUrl) return blobUrl
+    }
+    return getMusicPlayUrl(musicInfo, isRefresh)
+  }
+  void resolveUrl()
     .then((url) => {
       if (!url) return
+      // 异步解析期间又切歌了：丢弃过期的解析结果
+      if (playerState.playMusicInfo?.musicInfo.id !== musicInfo.id) return
       setResource(url)
+      fadeInTrack()
+      loadedMusicId = musicInfo.id
+      // 播放中的在线歌曲后台缓存整首，供离线时回退播放
+      if (!url.startsWith('blob:')) cacheOnlineTrackInBackground(musicInfo, url)
       // 显式调用 play()，避免锁屏/后台等场景下依赖 autoplay 属性不生效
       if (playerState.playing) setPlay()
     })
-    .catch((err: Error) => {
+    .catch(async (err: Error) => {
+      // 取链失败 / 离线：尝试播放本地离线缓存
+      const blobUrl = await getOfflineTrackUrl(musicInfo.id).catch(() => null)
+      if (blobUrl && playerState.playMusicInfo?.musicInfo.id === musicInfo.id) {
+        setResource(blobUrl)
+        fadeInTrack()
+        loadedMusicId = musicInfo.id
+        if (playerState.playing) setPlay()
+        return
+      }
+      // 首次取链失败（如源插件超时被重置）：稍后强制刷新 URL 重试一次（服务端会走备用音源）
+      if (!isRefresh && playerState.playMusicInfo?.musicInfo.id === musicInfo.id) {
+        console.warn('[player] resolve url failed, retry with refresh:', err.message)
+        window.setTimeout(() => {
+          if (playerState.playing && playerState.playMusicInfo?.musicInfo.id === musicInfo.id) {
+            setMusicUrl(musicInfo, true)
+          }
+        }, 600)
+        return
+      }
       console.log(err)
       commit.setStatusText(err.message)
       playerEvent.error()
@@ -300,7 +365,8 @@ const handlePlay = () => {
 
   if (!playMusicInfo) return
 
-  setStop()
+  // 只暂停不清空 src：清空 src 会让 iOS 重新要求用户手势才能 play()，导致切歌后无声
+  setPause()
   // playerEvent.pause()
 
   clearDelayNextTimeout()
@@ -335,8 +401,15 @@ const runHandlePlayList = async (
       source,
       playLater: false,
     })
-    await setPlayListMusic({ list: newList, listId, source })
+    // 本地立即生效并开播；服务端落库/跨端同步放后台，避免一次慢 RPC 拖慢整个开播
+    commit.setPlayListMusic(newList)
     commit.setIsLinkedList(true)
+    const tSet = performance.now()
+    void setPlayListMusic({ list: newList, listId, source })
+      .then(() => {
+        console.log('[perf] setPlayListMusic ms', Math.round(performance.now() - tSet))
+      })
+      .catch(() => {})
     targetPlayMusicInfo = newList.find((m) => m.musicInfo.id == targetMusicInfo.id)
     setPlayMusicInfo(targetPlayMusicInfo!, index)
   } else if (isClianHistory) {
@@ -353,7 +426,8 @@ const runHandlePlayList = async (
   commit.setPlaying(true)
   handlePlay()
   if (settingState.setting['player.isAutoCleanPlayedList'] || prevListId != listId || isClianHistory) {
-    await Promise.all([setPlayListMusicUnplayedAll(), setPlayHistoryList([])])
+    // 清理已播放/历史记录不阻塞开播（DB 写入放后台，开播瞬间完成）
+    void Promise.all([setPlayListMusicUnplayedAll(), setPlayHistoryList([])]).catch(() => {})
   }
 }
 const handlePlayList = (
@@ -778,8 +852,9 @@ export const skipPrev = async (isAutoSktp = false): Promise<void> => {
 export const play = () => {
   if (playerState.playMusicInfo == null) return
   commit.setPlaying(true)
-  if (isEmpty()) {
-    if (playerState.playMusicInfo.musicInfo.id != gettingUrlId) setMusicUrl(playerState.playMusicInfo.musicInfo)
+  const musicInfo = playerState.playMusicInfo.musicInfo
+  if (isEmpty() || loadedMusicId !== musicInfo.id) {
+    if (musicInfo.id != gettingUrlId) setMusicUrl(musicInfo)
     return
   }
   setPlay()
@@ -799,6 +874,7 @@ export const pause = () => {
 export const stop = () => {
   commit.setPlaying(false)
   setStop()
+  loadedMusicId = ''
   commit.setPlayerPlaying(false)
   playerEvent.stop()
 }

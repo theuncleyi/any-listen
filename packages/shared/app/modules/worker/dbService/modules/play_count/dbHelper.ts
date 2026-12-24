@@ -8,7 +8,11 @@ import {
   createCountStatement,
   createCountUpdateStatement,
   createDeleteStatement,
+  createInsertLogStatement,
   createInsertStatement,
+  createQueryAllStatement,
+  createQueryHourStatement,
+  createQueryLogStatement,
   createQueryStatement,
   createTimeUpdateStatement,
 } from './statements'
@@ -75,4 +79,32 @@ export const clearPlayCount = () => {
 export const countPlayCount = () => {
   const countStatement = createCountStatement()
   return countStatement.get()!.count
+}
+
+/**
+ * 查询全部播放统计
+ */
+export const queryAllPlayCount = () => {
+  return createQueryAllStatement().all()
+}
+
+/**
+ * 写入播放记录日志
+ */
+export const insertPlayLog = (info: { time: number; type: string; content: string }) => {
+  createInsertLogStatement().run(info)
+}
+
+/**
+ * 查询收听时段分布
+ */
+export const queryPlayHours = () => {
+  return createQueryHourStatement().all()
+}
+
+/**
+ * 查询播放记录日志
+ */
+export const queryPlayLogs = () => {
+  return createQueryLogStatement().all()
 }

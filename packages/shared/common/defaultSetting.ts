@@ -26,6 +26,9 @@ const defaultSetting: AnyListen.AppSetting = {
   'player.preservesPitch': true,
   'player.mediaDeviceId': 'default',
   'player.isMediaDeviceChangedPausePlay': false,
+  'player.isGapless': false,
+  'player.isVolumeNormalize': false,
+  'player.skin': 'gold',
   'player.isShowLyricTranslation': false,
   'player.isShowLyricRoma': false,
   'player.isSwapLyricTranslationAndRoma': false,
@@ -131,6 +134,7 @@ const defaultSetting: AnyListen.AppSetting = {
 
   'download.savePath': '',
   'download.fileName': '%name% - %singer%',
+  'download.autoImportListId': '',
 
   'onlineResource.enable': false,
   'onlineResource.tipSearchSource': '',

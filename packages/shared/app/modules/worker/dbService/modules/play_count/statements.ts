@@ -87,3 +87,44 @@ export const createTimeUpdateStatement = () => {
 export const createCountStatement = () => {
   return dbPrepare<[], { count: number }>('SELECT COUNT(*) as count FROM "main"."play_count"')
 }
+
+/**
+ * 创建查询全部播放统计语句
+ */
+export const createQueryAllStatement = () => {
+  return dbPrepare<[], PlayCountAll>(`
+    SELECT "name", "singer", "count", "time"
+    FROM "main"."play_count"
+    ORDER BY "count" DESC, "time" DESC`)
+}
+
+/**
+ * 创建播放记录日志插入语句
+ */
+export const createInsertLogStatement = () => {
+  return dbPrepare<{ time: number; type: string; content: string }>(`
+    INSERT INTO "main"."log" ("time", "type", "content")
+    VALUES (@time, @type, @content)`)
+}
+
+/**
+ * 创建收听时段分布查询语句
+ */
+export const createQueryHourStatement = () => {
+  return dbPrepare<[], { hour: number; count: number }>(`
+    SELECT CAST(strftime('%H', "time" / 1000, 'unixepoch', 'localtime') AS INTEGER) AS "hour", COUNT(*) AS "count"
+    FROM "main"."log"
+    WHERE "type"='music_play'
+    GROUP BY "hour"`)
+}
+
+/**
+ * 创建播放记录日志查询语句（用于迁移历史统计）
+ */
+export const createQueryLogStatement = () => {
+  return dbPrepare<[], { time: number; content: string }>(`
+    SELECT "time", "content"
+    FROM "main"."log"
+    WHERE "type"='music_play'
+    ORDER BY "time" ASC`)
+}

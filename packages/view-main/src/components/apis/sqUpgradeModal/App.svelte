@@ -1,0 +1,365 @@
+<script lang="ts">
+  import Modal from '@/components/material/Modal.svelte'
+  import Btn from '@/components/base/Btn.svelte'
+  import SourceList from '@/components/common/MusicList/List/components/MusicToggleModal/SourceList.svelte'
+  import { verticalScrollbar } from '@/shared/compositions/verticalScrollbar.svelte'
+  import { t } from '@/plugins/i18n'
+  import { getSourceId, useResourceList } from '@/views/Online/shared.svelte'
+  import { search } from '@/modules/resource/search/music/actions'
+  import { buildSourceLabel } from '@any-listen/common/tools'
+  import { generateId } from '@any-listen/common/common'
+  import { CANCELED_ERROR_MSG } from '@any-listen/common/constants'
+
+  let {
+    onafterleave,
+  }: {
+    onafterleave: () => void
+  } = $props()
+
+  const resource = useResourceList('search')
+  const limit = 20
+
+  const sourceList = $derived(
+    resource.val.musicSearch?.map((item) => {
+      return {
+        ...item,
+        sId: getSourceId(item),
+      }
+    }) ?? []
+  )
+
+  let visible = $state(false)
+  let musicInfo = $state.raw<AnyListen.Music.MusicInfoLocal | null>(null)
+  let activeSource = $state('')
+  let lists = $state.raw<Record<string, AnyListen.Music.MusicInfoOnline[]>>({})
+  let selected = $state.raw<AnyListen.Music.MusicInfoOnline | null>(null)
+  let loading = $state(false)
+  let isError = $state(false)
+  let searchId = ''
+  let promise: [(music: AnyListen.Music.MusicInfoOnline) => void, (error: Error) => void] | null = null
+
+  const list = $derived(lists[activeSource] ?? [])
+  const noItemLabel = $derived(loading ? $t('list_loading') : isError ? $t('list_error') : $t('no_item'))
+
+  const getQualityLabel = (item: AnyListen.Music.MusicInfoOnline) => buildSourceLabel(item)[1] ?? ''
+
+  const normalizeTitle = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/\s+/g, '')
+      .replace(/[（(【\[].*?[）)】\]]/g, '')
+
+  const getMatchLevel = (title: string, target: string) => {
+    const a = normalizeTitle(title)
+    const b = normalizeTitle(target)
+    if (!a || !b) return 0
+    if (a === b) return 2
+    if (a.includes(b) || b.includes(a)) return 1
+    return 0
+  }
+
+  const getItemMatchLevel = (item: AnyListen.Music.MusicInfoOnline) => {
+    return musicInfo ? getMatchLevel(item.name, musicInfo.name) : 0
+  }
+
+  const QUALITY_RANK = ['128k', '192k', '320k', 'wav', 'flac', 'flac24bit', 'dolby', 'master']
+
+  const getQualityRank = (item: AnyListen.Music.MusicInfoOnline) => {
+    const qualitys = item.meta.qualitys
+    if (!qualitys) return -1
+    let rank = -1
+    for (const key of Object.keys(qualitys)) {
+      const index = QUALITY_RANK.indexOf(key)
+      if (index > rank) rank = index
+    }
+    return rank
+  }
+
+  const handleSourceChange = (source: (typeof sourceList)[number]) => {
+    if (source.sId === activeSource) return
+    activeSource = source.sId
+  }
+
+  const handleSearchMusic = async (source: (typeof sourceList)[number]) => {
+    if (!visible || !musicInfo?.name) return
+    loading = true
+    isError = false
+    const currentSearchId = generateId()
+    searchId = currentSearchId
+    const targetName = musicInfo.name
+
+    try {
+      const { promise } = search(source.extensionId, source.id, musicInfo.name, musicInfo.singer, 1, limit)
+      const { list: result } = await promise
+      if (searchId !== currentSearchId) return
+      const sorted = [...result].sort((a, b) => {
+        const matchDiff = getMatchLevel(b.name, targetName) - getMatchLevel(a.name, targetName)
+        if (matchDiff !== 0) return matchDiff
+        return getQualityRank(b) - getQualityRank(a)
+      })
+      lists = {
+        ...lists,
+        [source.sId]: sorted,
+      }
+      isError = false
+    } catch (error) {
+      console.log(error)
+      if (searchId !== currentSearchId) return
+      isError = true
+      lists = {
+        ...lists,
+        [source.sId]: [],
+      }
+    } finally {
+      if (searchId === currentSearchId) loading = false
+    }
+  }
+
+  const handleClose = () => {
+    visible = false
+    promise?.[1](new Error(CANCELED_ERROR_MSG))
+  }
+
+  const handleConfirm = () => {
+    if (!selected) return
+    promise?.[0](selected)
+    visible = false
+  }
+
+  $effect(() => {
+    if (!visible) {
+      lists = {}
+      activeSource = ''
+      selected = null
+      isError = false
+      loading = false
+      return
+    }
+    activeSource ||= sourceList[0]?.sId ?? ''
+  })
+
+  $effect(() => {
+    if (!visible || !activeSource) return
+    const source = sourceList.find((item) => item.sId === activeSource)
+    if (!source || activeSource in lists) return
+    void handleSearchMusic(source)
+  })
+
+  export const show = (_musicInfo: AnyListen.Music.MusicInfoLocal) => {
+    musicInfo = _musicInfo
+    visible = true
+    return new Promise<AnyListen.Music.MusicInfoOnline>((resolve, reject) => {
+      promise = [resolve, reject]
+    })
+  }
+</script>
+
+<Modal
+  bind:visible
+  bgclose
+  teleport="#view"
+  height="100%"
+  maxwidth="780px"
+  width="80%"
+  minheight="0"
+  title={`更新至SQ音质${musicInfo ? ` · ${musicInfo.name}` : ''}`}
+  onclose={handleClose}
+  {onafterleave}
+>
+  {#if musicInfo}
+    <main class="main">
+      <div class="body">
+        <SourceList list={sourceList} active={activeSource} onchange={handleSourceChange} />
+
+        <div class="scroll list" {@attach verticalScrollbar({ offset: '0', autoHide: false })}>
+          {#if list.length}
+            {#each list as item (item.id)}
+              <button
+                class="result-item"
+                class:selected={selected?.id === item.id}
+                class:matched={getItemMatchLevel(item) > 0}
+                onclick={() => (selected = item)}
+              >
+                <div class="text-content">
+                  <h3 class="text">{item.name}</h3>
+                  <h3 class="text album-name">
+                    {item.singer}
+                    {#if item.meta.albumName}
+                      <span> / {item.meta.albumName}</span>
+                    {/if}
+                  </h3>
+                </div>
+                {#if getItemMatchLevel(item) > 0}
+                  <div class="match-tag">{getItemMatchLevel(item) === 2 ? '歌名匹配' : '部分匹配'}</div>
+                {/if}
+                {#if getQualityLabel(item)}
+                  <div class="quality-label">{getQualityLabel(item)}</div>
+                {/if}
+                <div class="label">{item.interval}</div>
+              </button>
+            {/each}
+          {:else}
+            <div class="no-item">
+              <p>{noItemLabel}</p>
+            </div>
+          {/if}
+        </div>
+      </div>
+
+      <div class="footer">
+        <div class="info">
+          {#if selected}
+            已选：{selected.name} - {selected.singer}
+          {:else}
+            选择一条与「{musicInfo.name}」对应的在线歌曲
+          {/if}
+        </div>
+        <div class="footer-btns">
+          <Btn onclick={handleClose}>{$t('btn_cancel')}</Btn>
+          <Btn disabled={!selected} onclick={handleConfirm}>下载SQ并替换</Btn>
+        </div>
+      </div>
+    </main>
+  {/if}
+</Modal>
+
+<style lang="less">
+  .main {
+    box-sizing: border-box;
+    display: flex;
+    flex: auto;
+    flex-flow: column nowrap;
+    max-width: 100%;
+    height: 100%;
+    min-height: 0;
+    padding: 10px 7px 0;
+  }
+
+  .body {
+    display: flex;
+    flex: auto;
+    gap: 10px;
+    min-height: 0;
+  }
+
+  .list {
+    flex: auto;
+    min-width: 0;
+    min-height: 100px;
+    padding: 0 8px;
+    font-size: 13px;
+    transition-property: height;
+
+    .no-item {
+      position: relative;
+      display: flex;
+      flex-flow: column nowrap;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+
+      p {
+        font-size: 16px;
+        color: var(--color-font-label);
+      }
+    }
+  }
+
+  .result-item {
+    position: relative;
+    display: flex;
+    flex-flow: row nowrap;
+    gap: 8px;
+    align-items: center;
+    width: 100%;
+    padding: 8px 5px;
+    line-height: 1.4;
+    text-align: left;
+    border-radius: 4px;
+    transition: background-color 0.2s ease;
+
+    &:hover {
+      background-color: var(--color-primary-background-hover);
+    }
+
+    &.selected {
+      background-color: var(--color-primary-light-400-alpha-700);
+    }
+
+    &.matched {
+      box-shadow: inset 2px 0 0 var(--color-primary);
+    }
+  }
+
+  .match-tag {
+    flex: none;
+    padding: 0 5px;
+    font-size: 12px;
+    color: var(--color-primary);
+  }
+
+  .text-content {
+    display: flex;
+    flex: auto;
+    flex-flow: column nowrap;
+    align-items: flex-start;
+    min-width: 0;
+    padding: 0;
+    overflow: hidden;
+    color: var(--color-font);
+    text-align: left;
+    background: transparent;
+    border: none;
+  }
+
+  .text {
+    max-width: 100%;
+    .mixin-ellipsis-1();
+  }
+
+  .album-name {
+    font-size: 12px;
+    opacity: 0.6;
+  }
+
+  .quality-label {
+    flex: none;
+    padding: 0 5px;
+    font-size: 12px;
+    color: var(--color-primary);
+    opacity: 0.8;
+  }
+
+  .label {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding: 0 5px;
+    font-size: 12px;
+    opacity: 0.5;
+  }
+
+  .footer {
+    display: flex;
+    flex: none;
+    flex-flow: row nowrap;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 7px;
+
+    .info {
+      flex: auto;
+      min-width: 0;
+      font-size: 12px;
+      color: var(--color-font-label);
+      .mixin-ellipsis-1();
+    }
+
+    .footer-btns {
+      display: flex;
+      flex: none;
+      gap: 8px;
+    }
+  }
+</style>

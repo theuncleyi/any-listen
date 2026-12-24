@@ -87,6 +87,7 @@ export const init = async (
 
 // 获取数据库实例
 export const getDB = (): Database.Database => db
+export const getDBPath = (): string => db?.name ?? ''
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export const dbPrepare = <T extends {} | unknown[] = [], R = undefined>(sql: string) => {
   return db.prepare<T, R>(sql)

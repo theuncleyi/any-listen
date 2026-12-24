@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
+  import { setShowPlayDetail } from '@/modules/playDetail/store/action'
 
   let {
     children,
@@ -8,9 +9,38 @@
     children: Snippet
     padding?: boolean
   } = $props()
+
+  // 手机端：在播放条上向上滑动，展开完整播放器
+  let touchStartY = 0
+  let touchStartX = 0
+  let swipedUp = false
+  const handleTouchStart = (event: TouchEvent) => {
+    if (event.touches.length !== 1) return
+    touchStartY = event.touches[0].clientY
+    touchStartX = event.touches[0].clientX
+    swipedUp = false
+  }
+  const handleTouchMove = (event: TouchEvent) => {
+    if (swipedUp || event.touches.length !== 1) return
+    const dy = event.touches[0].clientY - touchStartY
+    const dx = Math.abs(event.touches[0].clientX - touchStartX)
+    if (dy < -42 && Math.abs(dy) > dx * 1.3) {
+      swipedUp = true
+      setShowPlayDetail(true)
+    }
+  }
+  const handleTouchEnd = () => {
+    swipedUp = false
+  }
 </script>
 
-<div class="player">
+<div
+  class="player"
+  ontouchstart={handleTouchStart}
+  ontouchmove={handleTouchMove}
+  ontouchend={handleTouchEnd}
+  ontouchcancel={handleTouchEnd}
+>
   <div class="bg"></div>
   <div class="player-inner" class:padding>
     {@render children()}
@@ -56,8 +86,11 @@
   .bg {
     width: 100%;
     height: 100%;
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
+    background:
+      linear-gradient(180deg, color-mix(in srgb, var(--color-content-background) 92%, transparent), var(--color-content-background));
+    border-top: 1px solid color-mix(in srgb, var(--color-primary) 16%, transparent);
+    border-top-left-radius: 12px;
+    border-top-right-radius: 12px;
     box-shadow: 0 0 6px var(--color-primary-dark-200-alpha-800);
     opacity: 0.8;
     // border-top: 1px solid var(--color-primary-light-300-alpha-800);

@@ -8,10 +8,41 @@ import { musicLibraryEvent } from './store/event'
 import { musicLibraryState } from './store/state'
 
 const getDefaultLists = () => {
-  return [
-    { ...musicLibraryState.loveList, name: i18n.t('list_name__love') },
-    { ...musicLibraryState.defaultList, name: i18n.t('list_name__default') },
-  ] as AnyListen.List.MyListInfo[]
+  const loveList: AnyListen.List.MyLoveListInfo = {
+    ...musicLibraryState.loveList,
+    name: i18n.t('list_name__love'),
+  }
+  const artistList: AnyListen.List.MyArtistListInfo = {
+    id: LIST_IDS.ARTIST,
+    name: i18n.t('list_name__artist'),
+    type: 'default',
+    parentId: null,
+    meta: {
+      pic: '',
+      songCount: 0,
+      createTime: 0,
+      updateTime: 0,
+      posTime: 0,
+      playCount: 0,
+      desc: '',
+    },
+  }
+  const ratingList: AnyListen.List.MyRatingListInfo = {
+    id: LIST_IDS.RATING,
+    name: i18n.t('list_name__rating'),
+    type: 'default',
+    parentId: null,
+    meta: {
+      pic: '',
+      songCount: 0,
+      createTime: 0,
+      updateTime: 0,
+      posTime: 0,
+      playCount: 0,
+      desc: '',
+    },
+  }
+  return [loveList, artistList, ratingList] as AnyListen.List.MyListInfo[]
 }
 // const getMyLists = () => {
 //   return [
@@ -26,9 +57,7 @@ export const defaultLists = readable(getDefaultLists(), (set) => {
   }
   handleUpdate()
   const unsub = musicLibraryEvent.on('listChanged', (ids) => {
-    if (ids.includes(LIST_IDS.DEFAULT) || ids.includes(LIST_IDS.LOVE)) {
-      handleUpdate()
-    }
+    if (ids.includes(LIST_IDS.LOVE)) handleUpdate()
   })
   const unsub2 = languageChangeEvent.on(handleUpdate)
 

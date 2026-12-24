@@ -2,6 +2,8 @@
   import Logo from './Logo.svelte'
   import ControlBtns from './ControlBtns.svelte'
   import SearchInput from './SearchInput.svelte'
+  import SvgIcon from '@/components/base/SvgIcon.svelte'
+  import { asideDrawer } from '@/modules/app/drawer.svelte'
   import { windowDarg } from '@/shared/browser/widnow.svelte'
 </script>
 
@@ -21,6 +23,17 @@
 {#if import.meta.env.VITE_IS_WEB}
   <div class="toolbar" {@attach windowDarg}>
     <div class="left">
+      <button
+        type="button"
+        class="aside-toggle"
+        aria-label="菜单"
+        onclick={(event) => {
+          event.stopPropagation()
+          asideDrawer.open = !asideDrawer.open
+        }}
+      >
+        <SvgIcon name="menu" />
+      </button>
       <SearchInput />
     </div>
     <!-- <SearchInput /> -->
@@ -67,6 +80,47 @@
         &::placeholder {
           font-size: 0.98em;
           color: var(--color-button-font);
+        }
+      }
+    }
+  }
+  .aside-toggle {
+    display: none;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    margin-right: 6px;
+    font-size: 20px;
+    color: var(--color-button-font);
+    cursor: pointer;
+    background: transparent;
+    border: none;
+
+    @media (max-width: 900px) {
+      display: flex;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .left {
+      margin-right: 10px;
+      margin-left: 8px;
+      :global {
+        .search-input {
+          flex: auto;
+          width: auto;
+          min-width: 0;
+          max-width: none;
+          height: 36px;
+        }
+        .search-input .content .form {
+          height: 36px;
+        }
+        .search-input .content .form input {
+          font-size: 14px;
         }
       }
     }

@@ -97,6 +97,19 @@ export const initLyric = () => {
       subscriptions.add(playerEvent.on('pause', pause))
       subscriptions.add(playerEvent.on('stop', stop))
       subscriptions.add(playerEvent.on('error', pause))
+      subscriptions.add(
+        playerEvent.on('setProgress', (time, maxTime) => {
+          // 切歌时初始化的 setProgress 带 maxTime，不是用户拖动进度
+          if (maxTime != null) return
+          if (playerState.playerPlaying) {
+            // 正在播放：以新时间重开歌词时钟，跳到对应句
+            lyric.play(time * 1000)
+          } else {
+            // 暂停中：只更新当前句，不启动歌词计时
+            lyric.setTime(time * 1000)
+          }
+        })
+      )
     })
   })
 }

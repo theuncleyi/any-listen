@@ -61,6 +61,13 @@
   const handleClear = async () => {
     await clearDownload()
   }
+
+  const retryFailed = async () => {
+    const failed = list.filter((item) => item.status === 'error')
+    for (const item of failed) {
+      await resumeDownload(item.id).catch(() => {})
+    }
+  }
 </script>
 
 <div class="view-container container">
@@ -69,6 +76,9 @@
       <span class="count">{list.length} 个任务</span>
     </div>
     <div class="toolbar-right">
+      {#if list.some((item) => item.status === 'error')}
+        <Btn min onclick={() => void retryFailed()}>重试失败</Btn>
+      {/if}
       {#if import.meta.env.VITE_IS_DESKTOP}
         <Btn min onclick={openDownloadDir}>打开目录</Btn>
       {/if}
@@ -95,7 +105,9 @@
               </div>
               <span class="progress-text">{item.status === 'completed' ? '100%' : `${item.progress}%`}</span>
             </div>
-            <div class="status">{item.statusText || statusLabel[item.status]}</div>
+            <div class="status">
+              {item.statusText || statusLabel[item.status]}{#if item.status === 'run' && item.speed} · {item.speed}{/if}
+            </div>
           </div>
           <div class="actions">
             {#if item.status === 'run' || item.status === 'waiting'}
@@ -104,6 +116,9 @@
             {:else if item.status === 'pause'}
               <Btn min onclick={() => void resumeDownload(item.id)}>继续</Btn>
               <Btn min onclick={() => void cancelDownload(item.id)}>取消</Btn>
+            {:else if item.status === 'error'}
+              <Btn min onclick={() => void resumeDownload(item.id)}>重试</Btn>
+              <Btn min onclick={() => void removeDownload([item.id])}>移除</Btn>
             {:else}
               <Btn min onclick={() => void removeDownload([item.id])}>移除</Btn>
             {/if}

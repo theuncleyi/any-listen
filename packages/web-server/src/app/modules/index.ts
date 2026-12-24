@@ -39,6 +39,10 @@ export const initModules = async () => {
     initAppLog(appState.dataPath),
   ])
   initProxyCacheCleanup()
+  // 预热听歌统计缓存（要扫播放日志，较重）：纯后台，避免首次进电台/预热时把 DB worker 堵住
+  setTimeout(() => {
+    void workers.dbService.getPlayStatistics().catch(() => {})
+  }, 3000)
   // initMusicList()
   // initDielikeList()
   // initUserApi()

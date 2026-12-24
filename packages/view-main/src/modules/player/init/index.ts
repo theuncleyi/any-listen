@@ -13,6 +13,7 @@ import { initPreloadNextMusic } from './preloadNextMusic'
 import { initProgress } from './progress'
 import { initSoundEffect } from './soundEffect'
 import { initVolume } from './volume'
+import { initVolumeNormalize } from './volumeNormalize'
 import { initWatchList } from './watchList'
 
 export const initPlayer = () => {
@@ -27,6 +28,7 @@ export const initPlayer = () => {
   initPlayStatus()
   initPlayCmdAction()
   initVolume()
+  initVolumeNormalize()
   initPlaybackRate()
   initProgress()
   initPreloadNextMusic()

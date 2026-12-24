@@ -1,6 +1,15 @@
+import { LIST_IDS } from '@any-listen/common/constants'
 import { buildMusicName } from '@any-listen/common/tools'
 
-import { showSimpleConfirmModal } from '@/components/apis/dialog'
+import { showSimpleConfirmModal, showSimpleModal } from '@/components/apis/dialog'
+import showBatchDownloadModal from '@/components/apis/batchDownloadModal'
+import showDownloadFolderModal from '@/components/apis/downloadFolderModal'
+import { showNotify } from '@/components/apis/notify'
+import {
+  getSongsToFolderDefaults,
+  learnFromDownloadList,
+  rememberDownloadFolders,
+} from '@/modules/downloadPrefs'
 import { addInfo } from '@/modules/dislikeList/actions'
 import { getListMusics, removeListMusics } from '@/modules/musicLibrary/actions'
 import { updateListMusicsPosition } from '@/modules/musicLibrary/store/actions'
@@ -9,6 +18,8 @@ import type { OnlineListMetaInfo } from '@/modules/player/store/playerActions'
 import { settingState } from '@/modules/setting/store/state'
 import { i18n } from '@/plugins/i18n'
 import { clipboardWriteText, openDirInExplorer } from '@/shared/ipc/app'
+import { downloadMusic as ipcDownloadMusic, getDownloadFolders, getDownloadList } from '@/shared/ipc/download'
+import { downloadActionEvent } from '@/shared/ipc/download/event'
 
 export const playLocalListMusic = async (listId: string, musicInfo: AnyListen.Music.MusicInfo, isClianHistory?: boolean) => {
   const list = await getListMusics(listId)
@@ -46,6 +57,8 @@ export const playMusic = async (
   }
 }
 
+const doubleTapTimeout = window.matchMedia('(pointer: coarse)').matches ? 500 : 400
+
 let clickTime = 0
 let clickInfo: AnyListen.Music.MusicInfo | null = null
 export const musicClick = async (
@@ -55,7 +68,7 @@ export const musicClick = async (
   source: AnyListen.Player.SourceType,
   metaInfo?: OnlineListMetaInfo
 ) => {
-  if (window.performance.now() - clickTime > 400 || clickInfo !== musicInfo) {
+  if (window.performance.now() - clickTime > doubleTapTimeout || clickInfo !== musicInfo) {
     clickTime = window.performance.now()
     clickInfo = musicInfo
     return
@@ -97,6 +110,96 @@ export const copyName = (musicInfo: AnyListen.Music.MusicInfo) => {
 
 export const locateMusic = (musicInfo: AnyListen.Music.MusicInfoLocal) => {
   void openDirInExplorer(musicInfo.meta.filePath)
+}
+
+// 从「手机收藏」下载的在线歌曲：下载完成后已是本地文件，自动移出收藏（收藏变化会通过 ops 同步到其他端）
+const attachLoveRemoveAfterDownload = (taskId: string, musicInfo: AnyListen.Music.MusicInfo, listId?: string) => {
+  if (listId !== LIST_IDS.LOVE) return
+  const unsub = downloadActionEvent.on((action) => {
+    if (action.action === 'complete' && action.data.id === taskId) {
+      unsub?.()
+      void removeListMusics(LIST_IDS.LOVE, [musicInfo.id])
+        .then(() => {
+          showNotify(i18n.t('download__toast_removed_love', { name: musicInfo.name }), 3)
+        })
+        .catch(() => {})
+    } else if (action.action === 'error' && action.data.id === taskId) {
+      unsub?.()
+    } else if (action.action === 'remove' && Array.isArray(action.data) && action.data.includes(taskId)) {
+      unsub?.()
+    }
+  })
+}
+
+const startSingleDownload = async (musicInfo: AnyListen.Music.MusicInfo, folder: string, listId?: string) => {
+  try {
+    const taskId = await ipcDownloadMusic(musicInfo as AnyListen.Music.MusicInfoOnline, 'flac', folder)
+    attachLoveRemoveAfterDownload(taskId, musicInfo, listId)
+  } catch (err) {
+    const message = (err as Error).message
+    if (/已存在|正在下载/.test(message)) void showSimpleModal(message)
+    else void showSimpleModal(`下载失败：${message}`)
+  }
+}
+
+export const downloadMusic = async (
+  musicInfo: AnyListen.Music.MusicInfo,
+  listId?: string,
+  selectedList?: AnyListen.Music.MusicInfo[]
+) => {
+  const hasSelected = !!selectedList?.length
+  const targets = hasSelected
+    ? selectedList!.filter((m) => !m.isLocal)
+    : musicInfo.isLocal
+      ? []
+      : [musicInfo]
+  if (!targets.length) return
+  let folderInfo: { savePath: string; folders: string[] }
+  try {
+    folderInfo = await getDownloadFolders()
+  } catch (err) {
+    const message = (err as Error).message
+    if (message !== 'canceled') void showSimpleModal(`获取下载目录失败：${message}`)
+    return
+  }
+  const { savePath, folders } = folderInfo
+  // 从历史下载记录补齐「歌曲/歌手 → 文件夹」记忆，用于批量下载时预选各首的文件夹
+  try {
+    learnFromDownloadList(savePath, await getDownloadList())
+  } catch {}
+
+  if (targets.length === 1) {
+    const folder = await showDownloadFolderModal(folders)
+    if (folder == null) return
+    rememberDownloadFolders([{ musicInfo: targets[0], folder }])
+    await startSingleDownload(targets[0], folder, listId)
+    return
+  }
+
+  let choices: Array<{ musicInfo: AnyListen.Music.MusicInfo; folder: string }> | null
+  try {
+    choices = await showBatchDownloadModal(targets, folders, getSongsToFolderDefaults(targets))
+  } catch (err) {
+    void showSimpleModal(`批量下载失败：${(err as Error).message}`)
+    return
+  }
+  if (!choices?.length) return
+  rememberDownloadFolders(choices)
+  let started = 0
+  const failed: string[] = []
+  for (const { musicInfo: target, folder } of choices) {
+    try {
+      const taskId = await ipcDownloadMusic(target as AnyListen.Music.MusicInfoOnline, 'flac', folder)
+      started++
+      attachLoveRemoveAfterDownload(taskId, target, listId)
+    } catch (err) {
+      failed.push(`${target.name} - ${target.singer}：${(err as Error).message}`)
+    }
+  }
+  if (started) {
+    showNotify(`已开始下载 ${started} 首${failed.length ? `，${failed.length} 首未开始` : ''}`, 4)
+  }
+  if (failed.length) void showSimpleModal(`以下 ${failed.length} 首未开始下载：\n${failed.join('\n')}`)
 }
 
 export const dislikeMusic = async (musicInfo: AnyListen.Music.MusicInfo) => {

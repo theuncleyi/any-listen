@@ -2,17 +2,17 @@ declare namespace AnyListen {
   namespace DBService {
     interface DownloadMusicInfo {
       id: string
-      isComplate: 0 | 1
+      is_complate: 0 | 1
       status: Download.DownloadTaskStatus
-      statusText: string
+      status_text: string
       progress_downloaded: number
       progress_total: number
       url: string | null
       quality: string
       ext: Download.FileExt
-      fileName: string
-      filePath: string
-      musicInfo: string
+      file_name: string
+      file_path: string
+      music_info: string
       position: number
     }
 

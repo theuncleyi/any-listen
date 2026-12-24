@@ -2,6 +2,8 @@ import { extensionState } from '@/modules/extension/store/state'
 import { settingState } from '@/modules/setting/store/state'
 import { tipSearch as tipSearchRemote } from '@/shared/ipc/resource'
 
+import { withTimeout } from './utils'
+
 const cache = {
   keys: [] as string[],
   lists: new Map<string, Promise<string[]>>(),
@@ -59,13 +61,13 @@ const getSource = () => {
 }
 export const getData = async (extensionId: string, source: string, keyword: string): Promise<string[]> => {
   const cacheListInfo = getCachedListInfo(extensionId, source, keyword)
-  if (cacheListInfo) return cacheListInfo
+  if (cacheListInfo) return withTimeout(cacheListInfo)
 
   const promise = tipSearchRemote({ extensionId, source, keyword }).then((result) => {
     return result
   })
   setCachedListInfo(extensionId, source, keyword, promise)
-  return promise
+  return withTimeout(promise)
 }
 
 export const tipSearch = async (keyword: string) => {

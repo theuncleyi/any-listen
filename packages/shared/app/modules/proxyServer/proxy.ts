@@ -35,6 +35,11 @@ const getCachedFile = async (id: string, rangeHeader?: string): Promise<Result |
   const stat = await getFileStats(filePath)
   if (!stat) return null
   const size = stat.size
+  // 极小的缓存文件（上游把错误页/JSON 当 200 返回时写进来的）不可能是有效音频/图片，删掉并重新走上游
+  if (size < 2048 && !getMimeType(id).startsWith('image/')) {
+    await removeFileIgnoreError(filePath)
+    return null
+  }
   const range = parseRange(rangeHeader, size)
   let finalStart = 0
   let finalEnd = size - 1

@@ -22,6 +22,9 @@
     onsave,
     onsaveasgeneral,
     onreload,
+    onpicclick,
+    onrefresh,
+    ontools,
   }: {
     loading?: boolean
     error?: boolean
@@ -34,6 +37,9 @@
     onsave?: () => Promise<void>
     onsaveasgeneral?: () => Promise<void>
     onreload?: () => void
+    onpicclick?: () => void
+    onrefresh?: () => void
+    ontools?: () => void
   } = $props()
   let multimode = $state(false)
   let finding = $state(false)
@@ -73,8 +79,8 @@
         }}
         onplay={async () => {
           const method = settingState.setting['player.togglePlayMethod']
-          // 列表循环、列表随机、顺序播放本身就能达到「播放全部」的效果，无需更改模式
-          if (method != 'listLoop' && method != 'random' && method != 'list') {
+          // 播放全部固定顺序播放：当前是随机模式时切回列表循环
+          if (method != 'listLoop' && method != 'list') {
             await updateSetting({ 'player.togglePlayMethod': 'listLoop' })
           }
           void playMusic(listinfo.id, list, list[0], source, getListMetaInfo(listinfo), true)
@@ -104,6 +110,9 @@
         saveable={listinfo.saveable}
         {multimode}
         {finding}
+        {onpicclick}
+        {onrefresh}
+        {ontools}
         onfind={() => {
           finding = !finding
         }}
@@ -115,8 +124,8 @@
         }}
         onplay={async () => {
           const method = settingState.setting['player.togglePlayMethod']
-          // 列表循环、列表随机、顺序播放本身就能达到「播放全部」的效果，无需更改模式
-          if (method != 'listLoop' && method != 'random' && method != 'list') {
+          // 播放全部固定顺序播放：当前是随机模式时切回列表循环
+          if (method != 'listLoop' && method != 'list') {
             await updateSetting({ 'player.togglePlayMethod': 'listLoop' })
           }
           void playMusic(listinfo.id, list, list[0], source, getListMetaInfo(listinfo), true)

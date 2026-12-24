@@ -51,7 +51,50 @@ export const useLyric = (options: {
     startLyricScrollTimeout()
   }
 
-  const throttleSetTime = throttle(() => {
+  const placeholderLyricRxp = /纯音乐|純音樂|请欣赏|請欣賞|没有填词|沒有填詞|instrumental|no\s*lyric/i
+  const canMobileTouchSeek = () => {
+    if (!window.matchMedia('(max-width: 900px)').matches) return true
+    const lines = lyricState.lines
+    if (!lines.length) return false
+    // 纯音乐占位歌词（如「纯音乐，请欣赏」）不参与滑动跳进度
+    if (lines.some((line) => placeholderLyricRxp.test(line.text))) return false
+    if (lines.length === 1 && !lines[0].time) return false
+    return true
+  }
+
+  const getCenterLineTime = (): number | null => {
+    if (!options.domLyric || !domLines.length) return null
+    const rect = options.domLyric.getBoundingClientRect()
+    const anchorY = rect.top + rect.height * 0.46
+    let best: HTMLElement | null = null
+    let bestDist = Infinity
+    for (const line of domLines) {
+      const r = line.getBoundingClientRect()
+      if (r.height === 0) continue
+      const dist = Math.abs(r.top + r.height / 2 - anchorY)
+      if (dist < bestDist) {
+        bestDist = dist
+        best = line
+      }
+    }
+    if (!best) return null
+    const lineTime = (best as HTMLElement & { time?: number }).time
+    return lineTime == null ? null : lineTime
+  }
+
+  const updateSkipTime = () => {
+    if (window.matchMedia('(max-width: 900px)').matches) {
+      const rawTime = getCenterLineTime()
+      if (rawTime == null) {
+        time = -1
+        options.onSetTimeStr('--:--')
+        return
+      }
+      time = Math.max(rawTime - lyricState.offset, 0) / 1000
+      if (time > playerState.progress.maxPlayTime) time = playerState.progress.maxPlayTime
+      options.onSetTimeStr(formatPlayTime2(time))
+      return
+    }
     if (!options.domSkipLine) return
     const rect = options.domSkipLine.getBoundingClientRect()
     point.x = rect.x
@@ -82,7 +125,8 @@ export const useLyric = (options: {
       options.onSetTimeStr(formatPlayTime2(time))
     }
     domPreLine = dom
-  })
+  }
+  const throttleSetTime = throttle(updateSkipTime)
   const setTime = () => {
     throttleSetTime()
   }
@@ -143,9 +187,21 @@ export const useLyric = (options: {
   const handleMouseMsUp = (event: MouseEvent | TouchEvent) => {
     isMsDown = false
     options.onSetMsDown(false)
+    if ('changedTouches' in event && isStopScroll) {
+      // 触屏上滑动歌词后松手，直接跳到当前指示的那一句
+      updateSkipTime()
+      if (time == -1) return
+      clearLyricScrollTimeout()
+      isStopScroll = false
+      options.onSetStopScroll(false)
+      seekTo(time)
+      if (!playerState.playing) play()
+    }
   }
   const handleMove = (y: number) => {
     if (isMsDown) {
+      // 手机端无歌词/纯音乐占位歌词时不响应滑动跳进度
+      if (!canMobileTouchSeek()) return
       if (!isStopScroll && oldLines) {
         isStopScroll = true
         options.onSetStopScroll(true)

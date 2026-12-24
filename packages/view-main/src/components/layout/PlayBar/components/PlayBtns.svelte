@@ -4,6 +4,7 @@
   import { t } from '@/plugins/i18n'
   import { onDomSizeChanged } from '@any-listen/web'
   import { onMount } from 'svelte'
+  let { small = false }: { small?: boolean } = $props()
   let domContainer: HTMLDivElement | null = $state(null)
   let iconSize = $state('42px')
   let iconSize2 = $state('46px')
@@ -11,13 +12,18 @@
   onMount(() => {
     if (!domContainer) return
     return onDomSizeChanged(domContainer, (width, height) => {
-      iconSize = `${Math.trunc(height * 0.52)}px`
-      iconSize2 = `${Math.trunc(height * 0.65)}px`
+      if (small) {
+        iconSize = `${Math.trunc(height * 0.28)}px`
+        iconSize2 = `${Math.trunc(height * 0.36)}px`
+      } else {
+        iconSize = `${Math.trunc(height * 0.52)}px`
+        iconSize2 = `${Math.trunc(height * 0.65)}px`
+      }
     })
   })
 </script>
 
-<div class="container" bind:this={domContainer}>
+<div class="container" class:small bind:this={domContainer}>
   <button class="btn" aria-label={$t('player__prev')} onclick={async () => skipPrev()}>
     <svg version="1.1" xmlns="http://www.w3.org/2000/svg" width={iconSize} height={iconSize} viewBox="0 0 24 24">
       <use xlink:href="#icon-skip-prev" />
@@ -51,6 +57,12 @@
     height: 100%;
     padding-right: 10px;
     padding-left: 10px;
+
+    &.small {
+      gap: 10px;
+      padding-right: 4px;
+      padding-left: 4px;
+    }
   }
   .btn {
     display: flex;
@@ -75,6 +87,30 @@
     }
     &:active {
       opacity: 0.6;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .container.small {
+      position: relative;
+      z-index: 4;
+      gap: 4px;
+      padding-right: 4px;
+      padding-left: 4px;
+      pointer-events: none;
+
+      .btn {
+        padding: 6px;
+        pointer-events: auto;
+      }
+      .btn svg {
+        width: 30px;
+        height: 30px;
+      }
+      .btn:nth-child(2) svg {
+        width: 40px;
+        height: 40px;
+      }
     }
   }
 </style>

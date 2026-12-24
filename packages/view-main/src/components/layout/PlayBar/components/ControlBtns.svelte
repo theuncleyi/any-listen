@@ -1,9 +1,11 @@
 <script lang="ts">
   import TogglePlayModeBtn from '@/components/common/TogglePlayModeBtn.svelte'
+  import SleepTimerBtn from '@/components/common/SleepTimerBtn.svelte'
   import VolumeBtn from '@/components/common/VolumeBtn.svelte'
   import PlaylistBtn from '@/components/common/PlaylistBtn/index.svelte'
-  // import CommentBtn from '@/components/common/CommentBtn.svelte'
   import PlayerMusicHeartBtn from '@/components/common/PlayerMusicHeartBtn.svelte'
+  import HeartbeatBtn from '@/components/common/HeartbeatBtn.svelte'
+  // import CommentBtn from '@/components/common/CommentBtn.svelte'
   // import CommentBtn from '@/components/common/CommentBtn.svelte'
   import DesktopLyricBtn from '@/components/common/DesktopLyricBtn/index.svelte'
   // import PlaybackRateBtn from '@/components/common/PlaybackRateBtn.svelte'
@@ -11,7 +13,7 @@
   // import { t } from '@/plugins/i18n'
 </script>
 
-<div class="container">
+<div class="container playbar-control-btns">
   <!-- <button class="titleBtn" aria-label="$t('player__add_music_to')" onclick="addMusicTo">
     <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="90%" viewBox="0 0 512 512" space="preserve">
       <use xlink:href="#icon-add-2" />
@@ -26,11 +28,13 @@
     </svg>
   </button> -->
   <PlayerMusicHeartBtn />
+  <HeartbeatBtn />
   <PlaylistBtn />
   <!-- <CommentBtn /> -->
   <!-- <CommentBtn /> -->
   <VolumeBtn />
   <TogglePlayModeBtn />
+  <SleepTimerBtn />
   <DesktopLyricBtn />
   <!-- <PlaybackRateBtn /> -->
   <!-- <SoundEffectBtn /> -->
@@ -46,6 +50,10 @@
     gap: 15px;
     padding-right: 10px;
     padding-left: 20px;
+
+    @media (max-width: 900px) {
+      display: none;
+    }
 
     //   button {
     //     color: var(--color-button-font);

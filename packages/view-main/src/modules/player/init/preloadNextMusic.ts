@@ -2,9 +2,10 @@ import { buildUrl } from '@any-listen/web'
 
 import { onRelease } from '@/modules/app/shared'
 import { appState } from '@/modules/app/store/state'
+import { onSettingChanged } from '@/modules/setting/shared'
 import { settingEvent } from '@/modules/setting/store/event'
 import { settingState } from '@/modules/setting/store/state'
-import { onTimeupdate } from '@/plugins/player'
+import { isGaplessEnabled, onTimeupdate, prepareGaplessSource, retainGaplessStandby, setGaplessEnabled } from '@/plugins/player'
 import { createUnsubscriptionSet } from '@/shared'
 
 import { onPlayerCreated } from '../shared'
@@ -78,6 +79,12 @@ const preloadNextMusicUrl = async (curTime: number) => {
     preloadMusicInfo.info = info
     const { url } = await getMusicUrl({ musicInfo: info.musicInfo }).catch(() => ({ url: '' }))
     if (url) {
+      if (isGaplessEnabled()) {
+        // 无缝衔接：下一首直接预加载到备用音频元素，当前曲目结束后零等待接管
+        prepareGaplessSource(info.musicInfo.id, url)
+        preloadMusicInfo.isLoading = false
+        return
+      }
       console.log('preload url', url)
       const result = await checkMusicUrl(url)
       if (!result) {
@@ -115,6 +122,7 @@ let unregistered = createUnsubscriptionSet()
 export const initPreloadNextMusic = () => {
   onRelease(unregistered.clear.bind(unregistered))
   onPlayerCreated(() => {
+    setGaplessEnabled(settingState.setting['player.isGapless'])
     unregistered.register((unregistered) => {
       unregistered.add(
         playerEvent.on('setProgress', (time: number, maxTime?: number) => {
@@ -123,8 +131,15 @@ export const initPreloadNextMusic = () => {
         })
       )
       unregistered.add(
+        onSettingChanged('player.isGapless', (val) => {
+          setGaplessEnabled(val)
+          resetPreloadInfo()
+        })
+      )
+      unregistered.add(
         playerEvent.on('musicChanged', () => {
           resetPreloadInfo()
+          if (isGaplessEnabled()) retainGaplessStandby(playerState.playMusicInfo?.musicInfo.id ?? '')
           if (prefetchTimer != null) window.clearTimeout(prefetchTimer)
           prefetchTimer = window.setTimeout(() => {
             prefetchTimer = null
@@ -152,7 +167,7 @@ export const initPreloadNextMusic = () => {
         onTimeupdate(() => {
           const time = playerState.progress.nowPlayTime
           const duration = playerState.progress.maxPlayTime
-          if (duration > PRELOAD_TIME && duration - time < PRELOAD_TIME && !preloadMusicInfo.info) {
+          if (duration > 0 && duration - time < PRELOAD_TIME && !preloadMusicInfo.info) {
             void preloadNextMusicUrl(time)
           }
         })

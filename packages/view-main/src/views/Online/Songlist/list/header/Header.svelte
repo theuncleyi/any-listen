@@ -22,4 +22,18 @@
     gap: 10px;
     align-items: center;
   }
+
+  @media (max-width: 900px) {
+    .online-songlist-header-right {
+      flex-flow: row wrap;
+      gap: 0 10px;
+      align-items: center;
+      padding-bottom: 2px;
+
+      :global(.list) {
+        flex-wrap: wrap;
+        gap: 0 12px;
+      }
+    }
+  }
 </style>

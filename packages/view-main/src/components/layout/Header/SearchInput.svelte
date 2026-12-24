@@ -66,11 +66,15 @@
     }
 
     isCommandMode &&= false
+    if (text.trim().length < 2) {
+      searchInput?.setList([])
+      return
+    }
     void search(text).then((list) => {
       if (!currentText || currentText != text || submitted) return
       searchInput?.setList(list.map((item) => ({ title: item, id: item })))
     })
-  }, 50)
+  }, 250)
   const tipSearch = (text: string) => {
     currentText = text
     submitted = false

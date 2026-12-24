@@ -9,6 +9,7 @@ import { resourceList } from '@/modules/extension/reactive.svelte'
 import { getListMusics } from '@/modules/musicLibrary/actions'
 import { userListsAll } from '@/modules/musicLibrary/reactive.svelte'
 import { play, skipNext, stop } from '@/modules/player/actions'
+import { clearAudioPriming, primeAudioElement } from '@/plugins/player'
 import { addPlayListMusic, getListPlaySeq, playList } from '@/modules/player/store/actions'
 import { playerState } from '@/modules/player/store/state'
 import { ratingState } from '@/modules/rating/state.svelte'
@@ -19,6 +20,31 @@ import { settingState } from '@/modules/setting/store/state'
 import { i18n } from '@/plugins/i18n'
 import { getDownloadedSongs, getPlayStatistics } from '@/shared/ipc/list'
 
+import { buildUrl } from '@any-listen/web'
+
+import { appState } from '@/modules/app/store/state'
+import { getMusicUrl } from '@/modules/player/store/playerRemoteAction'
+
+import {
+  getAdaptiveMmrLambda,
+  getExplorationRate,
+  getHeartbeatAvoidMultiplier,
+  getHeartbeatSingerMultiplier,
+  getSingerFeedbackMultiplier,
+  getSongFeedbackMultiplier,
+  getSongStyle,
+  getStyleFeedbackMultiplier,
+  isRecentlyPlayed,
+  recordHeartbeatDislike,
+  setHeartbeatLearningContext,
+  setSongStyle,
+  syncFeedbackWithCloud,
+} from './feedback'
+import { loadCandidatePool, loadLocalCandidatePool, saveCandidatePool } from './candidatePool'
+import { mmrOrder } from './similarity'
+import { t2s } from './t2s'
+import { getExtensionConfigValues, updateExtensionSettings } from '@/shared/ipc/extension'
+import { ensureRadioSourceProbe, getPlatformHealth, getSongPlatform, isPlatformAccepted, recordPlatformResult } from './platformHealth'
 import { getSessionMultiplier, ignoreNextFastSkip, resetSessionSignals } from './sessionSignals'
 import { addSoftSignal, getSoftWeightMultiplier, loadSoftSignals, removeSoftSignal } from './softReduce'
 import {
@@ -34,10 +60,43 @@ type PlayMethod = AnyListen.AppSetting['player.togglePlayMethod']
 
 let prevPlayMethod: PlayMethod | null = null
 let radioSessionId = 0
-let currentSeed: AnyListen.Music.MusicInfo | null = null
+let heartbeatMode = false
+let heartbeatSongClue: AnyListen.Music.MusicInfo | null = null
+// 心动多线索：主线索之外的附加线索（最多 4 条），线索可以是一组风格相近的歌
+let heartbeatExtraClues: AnyListen.Music.MusicInfo[] = []
+const getActiveHeartbeatClues = (): AnyListen.Music.MusicInfo[] => {
+  if (!heartbeatMode || !heartbeatSongClue) return []
+  const all = [heartbeatSongClue, ...heartbeatExtraClues]
+  const seen = new Set<string>()
+  return all.filter((clue) => {
+    if (!clue || seen.has(clue.id)) return false
+    seen.add(clue.id)
+    return true
+  })
+}
+const heartbeatContextKey = (clues: AnyListen.Music.MusicInfo[]): string =>
+  Array.from(new Set(clues.map((clue) => inferStyleFromSinger(clue.singer) || normalizeTag(clue.singer)).filter(Boolean)))
+    .sort()
+    .join(',')
+const syncHeartbeatState = () => {
+  const active = getActiveHeartbeatClues()
+  radioState.heartbeatSong = heartbeatMode ? heartbeatSongClue : null
+  radioState.heartbeatClues = active
+}
+/** 切出电台 / 普通列表时清掉心动运行时状态（init.ts 调用） */
+export const resetRadioRuntimeHeartbeat = () => {
+  heartbeatMode = false
+  heartbeatSongClue = null
+  heartbeatExtraClues = []
+  setHeartbeatLearningContext('')
+  radioState.heartbeatSong = null
+  radioState.heartbeatClues = []
+}
 let replenishing = false
 let radioBuildSeq = 0
 const sessionOnlineSingers = new Set<string>()
+// 最近搜过的歌手：每轮生成轮换查询歌手，避免每次都搜同一歌手导致整页都是同一人的歌
+const recentQuerySingers: string[] = []
 
 const getPlayMethod = () => settingState.setting['player.togglePlayMethod']
 
@@ -67,12 +126,21 @@ interface RadioData {
   localKeys: Set<string>
 }
 
-const normalizeTag = (val?: string) => (val ?? '').trim().toLocaleLowerCase()
+// 归一化：统一转简体（繁简体写法视为同一人/同一歌）+ 小写
+const normalizeTag = (val?: string) => t2s((val ?? '').trim()).toLocaleLowerCase()
 const normalizeSingerParts = (singer: string) =>
   splitSingers(singer).map((s) => normalizeTag(s).replace(/\s+/g, ''))
+// 歌手归一化（用于队列多样性判定）：去掉括号别名（如「周杰伦 (Jay Chou)」）、feat. 后缀与符号，
+// 避免同一歌手的别名写法绕过「同歌手间隔/上限」规则导致连着几首同歌手
+const canonicalSingerTag = (val?: string) => {
+  let s = t2s((val ?? '').trim()).toLocaleLowerCase()
+  s = s.replace(/[（(【\[][^）)】\]]*[）)】\]]/g, ' ')
+  s = s.replace(/(?:\s|\b)(?:feat\.?|ft\.?|featuring)\b.*$/i, ' ')
+  return s.replace(/[\s·•\-_.'’"]/g, '')
+}
 const normalizeSingerKey = (singer: string) => normalizeSingerParts(singer).sort().join('|')
 const normalizeTitle = (name: string, singer?: string) => {
-  let title = name
+  let title = t2s(name)
     .toLocaleLowerCase()
     .replace(/[（(【\[].*?[）)】\]]/g, '')
     .replace(/\s+/g, '')
@@ -86,7 +154,7 @@ const normalizeTitle = (name: string, singer?: string) => {
       }
     }
   }
-  return title || name.toLocaleLowerCase().replace(/\s+/g, '').trim()
+  return title || t2s(name).toLocaleLowerCase().replace(/\s+/g, '').trim()
 }
 // 是否同一歌名：归一化后相同，或较长标题包含较短标题（如「张韶涵&周深《一路生花》LIVE MIXED new」包含「一路生花」）
 const isSameTitleNorm = (a: string, b: string) => {
@@ -127,6 +195,7 @@ const getFolderTag = (filePath: string | undefined, rootPath: string) => {
 }
 
 const collectRadioData = async (): Promise<RadioData> => {
+  const tStart = Date.now()
   const allLists = get(userListsAll)
   const roots = allLists.filter(
     (l): l is AnyListen.List.LocalListInfo => l.type === 'local' && l.meta.folderTreeRoot === true
@@ -137,6 +206,7 @@ const collectRadioData = async (): Promise<RadioData> => {
       list: await getListMusics(root.id).catch(() => [] as AnyListen.Music.MusicInfo[]),
     }))
   )
+  const tLists = Date.now() - tStart
   const seen = new Set<string>()
   const allSongs: AnyListen.Music.MusicInfo[] = []
   const folderMap = new Map<string, string>()
@@ -161,6 +231,7 @@ const collectRadioData = async (): Promise<RadioData> => {
     getListMusics(LIST_IDS.LOVE).catch(() => [] as AnyListen.Music.MusicInfo[]),
     getPlayStatistics().catch(() => null),
   ])
+  console.log('[radio] collect timings', { tLists, tAll: Date.now() - tStart, roots: roots.length })
   const exclusions: ExclusionEntry[] = []
   for (const item of downloaded) {
     exclusions.push({ title: normalizeTitle(item.name ?? '', item.singer), singer: item.singer ?? '' })
@@ -194,15 +265,48 @@ const collectRadioData = async (): Promise<RadioData> => {
   }
 }
 
+// 偏好数据（曲库/收藏/播放统计）变化很慢：缓存 15 分钟 + App 启动预热，避免每次进电台都等 10 秒 IPC
+const RADIO_DATA_TTL = 15 * 60 * 1000
+const EMPTY_RADIO_DATA: RadioData = {
+  songs: [],
+  rareSongs: [],
+  allSongs: [],
+  folderMap: new Map(),
+  titleCounts: new Map(),
+  loveSongs: [],
+  statsSongs: [],
+  statsSingers: [],
+  recentSongs: [],
+  exclusions: [],
+  localKeys: new Set(),
+}
+let radioDataCache: { data: RadioData; time: number } | null = null
+let radioDataPromise: Promise<RadioData> | null = null
+const collectRadioDataCached = async (): Promise<RadioData> => {
+  if (radioDataCache && Date.now() - radioDataCache.time < RADIO_DATA_TTL) return radioDataCache.data
+  // 并发去重：预热和进电台同时触发只跑一次 IPC
+  if (radioDataPromise) return radioDataPromise
+  radioDataPromise = collectRadioData()
+    .then((data) => {
+      radioDataCache = { data, time: Date.now() }
+      return data
+    })
+    .finally(() => {
+      radioDataPromise = null
+    })
+  return radioDataPromise
+}
+
 const MIN_REASON_CONTRIB = 0.5
 
 const buildWeights = (
   songs: AnyListen.Music.MusicInfo[],
   mode: RadioMode,
-  seed: AnyListen.Music.MusicInfo | null,
   data: RadioData,
-  reasons?: Record<string, RadioReason>
+  reasons?: Record<string, RadioReason>,
+  heartbeatClues: AnyListen.Music.MusicInfo[] = []
 ): number[] => {
+  const heartbeat = heartbeatClues.length > 0
   const { folderMap, titleCounts, allSongs } = data
   const isPersonal = mode !== 'random'
   const ratings = ratingState.ratings
@@ -265,15 +369,17 @@ const buildWeights = (
     }
   }
 
-  const seedSingers = new Set(seed ? splitSingers(seed.singer ?? '').map(normalizeTag) : [])
-  const seedAlbum = seed ? normalizeTag(seed.meta.albumName) : ''
-  const seedFolder = seed ? (folderMap.get(seed.id) ?? '') : ''
+  // 心动线索画像（多线索）：语种 + 曲风 + 本地分类文件夹
+  const clueProfiles: ClueProfile[] = heartbeatClues.map((clue) => getClueProfile(clue, folderMap, allSongs))
+  const heartbeatLearnCtx = heartbeatClues.length ? heartbeatContextKey(heartbeatClues) : ''
 
   return songs.map((song) => {
     if (hasDislike(song)) return 0
     let score = 3
     let bestVal = 0
-    let bestReason: RadioReason = { kind: isPersonal ? 'fallback' : 'hot' }
+    let bestReason: RadioReason = clueProfiles.length
+      ? { kind: 'heartbeatMatch', num: 0, value: '', clue: clueProfiles[0]!.song.name }
+      : { kind: isPersonal ? 'fallback' : 'hot' }
     const consider = (add: number, reason: RadioReason) => {
       if (add < MIN_REASON_CONTRIB || add <= bestVal) return
       bestVal = add
@@ -286,9 +392,12 @@ const buildWeights = (
       const singerParts = splitSingers(song.singer).map(normalizeTag)
       if (singerParts.length) {
         const singerAff = Math.max(...singerParts.map((s) => affinity(singerSignals.get(s))))
-        score += singerAff * 1.5
-        consider(singerAff * 1.5, {
-          kind: singerParts.some((s) => lovedSingerSet.has(s)) ? 'lovedSinger' : 'singer',
+        const isLovedSinger = singerParts.some((s) => lovedSingerSet.has(s))
+        // 歌手层面适度加权即可：同一歌手大量歌曲的刷屏由 diverseWeightedOrder 的歌手配额与稀释控制
+        const singerAdd = singerAff * (isLovedSinger && heartbeat ? 1.2 : 0.7)
+        score += singerAdd
+        consider(singerAdd, {
+          kind: isLovedSinger ? 'lovedSinger' : 'singer',
           value: song.singer,
         })
       }
@@ -307,23 +416,43 @@ const buildWeights = (
       // 随机探索：每次生成给每首歌一个随机扰动，避免结果几乎固定、增加新鲜感
       score *= 0.55 + Math.random() * 0.9
     }
-    if (seed) {
-      // 以歌为临时锚点：同风格线索（文件夹分类 / 专辑）权重更高，同歌手只作一般加权
+    if (clueProfiles.length) {
+      // 心动 V2：真相似度打分（语种 + 曲风 + 分类文件夹 + 歌手谱系），多线索取「加权相似度」最高的一条
       const folder = folderMap.get(song.id) ?? ''
-      if (seedFolder && folder && folder === seedFolder) {
-        score += 3.5
-        consider(3.5, { kind: 'seedFolder', value: folder })
+      const singerStyle = inferStyleFromSinger(song.singer)
+      const songLang = getSongLang(song, singerStyle)
+      let bestWeighted = 0
+      let bestClue: ClueProfile | null = null
+      let bestMatch: HeartbeatMatchResult | null = null
+      for (const clueProfile of clueProfiles) {
+        const match = computeHeartbeatMatch(song, clueProfile, folder)
+        const weight = radioState.heartbeatClueWeights[clueProfile.song.id] ?? 1
+        const weighted = Math.min(1.1, match.norm * weight)
+        if (weighted > bestWeighted) {
+          bestWeighted = weighted
+          bestClue = clueProfile
+          bestMatch = match
+        }
       }
-      const album = normalizeTag(song.meta.albumName)
-      if (seedAlbum && album && album === seedAlbum) {
-        score += 2.5
-        consider(2.5, { kind: 'seedAlbum', value: song.meta.albumName })
+      if (bestClue && bestMatch) {
+        const add = 0.8 + bestWeighted * 6
+        score += add
+        consider(add, {
+          kind: 'heartbeatMatch',
+          num: Math.min(99, Math.round(bestWeighted * 100)),
+          value: bestMatch.detail,
+          clue: bestClue.song.name,
+        })
       }
-      if (splitSingers(song.singer).some((s) => seedSingers.has(normalizeTag(s)))) {
-        score += 1.5
-        consider(1.5, { kind: 'seedSinger', value: seed.singer })
-      }
+      // 心动学习：按线索风格上下文记住哪些歌手被听完 / 被快跳；心动里的「不喜欢」是更强的信号
+      score *= getHeartbeatSingerMultiplier(heartbeatLearnCtx, song.singer)
+      score *= getHeartbeatAvoidMultiplier(heartbeatLearnCtx, song.singer, getSongStyle(song) || singerStyle, songLang)
     }
+    // 平台健康度加权：当前好用的平台（如取链稳定）的歌更靠前，坏源权重压低
+    const platform = getSongPlatform(song)
+    if (platform) score *= 0.3 + getPlatformHealth(platform)
+    // 听歌反馈闭环：听完/收藏加权，快跳/切歌降权（跨会话记忆，14 天半衰期）
+    score *= getSingerFeedbackMultiplier(song.singer) * getSongFeedbackMultiplier(song)
     // 同一首歌的多个版本（不同现场/翻唱/专辑）：按版本数均摊降权，避免几十首其实全是同曲目的版本
     const versionCount = titleCounts.get(normalizeTitle(song.name ?? '', song.singer)) ?? 1
     if (versionCount > 1) score /= versionCount
@@ -336,76 +465,99 @@ const buildWeights = (
   })
 }
 
-const SINGER_WINDOW = 4
-const diverseWeightedOrder = <T extends AnyListen.Music.MusicInfo>(items: T[], weights: number[]): T[] => {
+// 一份队列里同一歌手默认最多 1 首、同一歌名（含翻唱/不同版本）默认最多 1 首
+const SINGER_MIN_GAP = 6
+interface DiversityOptions {
+  maxPerSinger?: number
+  maxPerTitle?: number
+}
+const diverseWeightedOrder = <T extends AnyListen.Music.MusicInfo>(
+  items: T[],
+  weights: number[],
+  opts: DiversityOptions = {}
+): T[] => {
+  const maxPerSinger = opts.maxPerSinger ?? 1
+  const maxPerTitle = opts.maxPerTitle ?? 1
+  const singerKeys = (item: T) => splitSingers(item.singer ?? '').map(canonicalSingerTag).filter(Boolean)
+  const titleKey = (item: T) => normalizeTitle(item.name ?? '', item.singer ?? '')
   const pool = items
-    .map((item, idx) => ({ item, w: weights[idx] ?? 1 }))
+    .map((item, idx) => ({ item, w: weights[idx] ?? 1, singers: singerKeys(item), title: titleKey(item) }))
     .filter((entry) => entry.w > 0)
-  const singerKeys = (item: T) => new Set(splitSingers(item.singer ?? '').map(normalizeTag))
-  const recent: Array<Set<string>> = []
+  if (!pool.length) return []
+
+  // 歌手/歌名在候选池里出现越多，其单曲权重按平方根稀释：搜索池被某歌手/某歌名塞满也不至于霸榜
+  const singerPoolCount = new Map<string, number>()
+  const titlePoolCount = new Map<string, number>()
+  for (const entry of pool) {
+    for (const key of entry.singers) singerPoolCount.set(key, (singerPoolCount.get(key) ?? 0) + 1)
+    if (entry.title) titlePoolCount.set(entry.title, (titlePoolCount.get(entry.title) ?? 0) + 1)
+  }
+  for (const entry of pool) {
+    let maxCount = 1
+    for (const key of entry.singers) maxCount = Math.max(maxCount, singerPoolCount.get(key) ?? 1)
+    if (entry.title) maxCount = Math.max(maxCount, titlePoolCount.get(entry.title) ?? 1)
+    entry.w /= Math.sqrt(maxCount)
+  }
+
+  const pickedSingerCount = new Map<string, number>()
+  const pickedTitleCount = new Map<string, number>()
+  const lastSingerAt = new Map<string, number>()
   const result: T[] = []
-  while (pool.length) {
-    const allowed: number[] = []
+
+  const pickWeighted = (candidates: typeof pool) => {
     let total = 0
-    for (let i = 0; i < pool.length; i++) {
-      const keys = singerKeys(pool[i].item)
-      const conflict = keys.size > 0 && recent.some((set) => Array.from(keys).some((k) => set.has(k)))
-      if (conflict) continue
-      allowed.push(i)
-      total += pool[i].w
+    for (const c of candidates) total += c.w
+    let roll = Math.random() * total
+    for (let i = 0; i < candidates.length; i++) {
+      roll -= candidates[i].w
+      if (roll <= 0) return i
     }
-    let pickIdx = 0
-    if (allowed.length) {
-      let roll = Math.random() * total
-      pickIdx = allowed[0]
-      for (const i of allowed) {
-        roll -= pool[i].w
-        if (roll <= 0) {
-          pickIdx = i
-          break
-        }
-      }
-    } else {
-      // 全部与最近窗口冲突时放开约束（候选池退化，例如剩下的都是同一歌手的歌）
-      console.log('[radio] diversity fallback')
-      const all = pool.reduce((sum, e) => sum + e.w, 0)
-      let roll = Math.random() * all
-      for (let i = 0; i < pool.length; i++) {
-        roll -= pool[i].w
-        if (roll <= 0) {
-          pickIdx = i
-          break
-        }
+    return candidates.length - 1
+  }
+
+  type Tier = { singerCap: boolean; titleCap: boolean; gap: boolean }
+  // 逐级放宽：严格（歌手/歌名上限 + 间隔）→ 只放宽间隔 → 放宽歌名上限 → 放宽歌手上限 → 全部放开（池子退化兜底）
+  const tiers: Tier[] = [
+    { singerCap: true, titleCap: true, gap: true },
+    { singerCap: true, titleCap: true, gap: false },
+    { singerCap: true, titleCap: false, gap: false },
+    { singerCap: false, titleCap: true, gap: false },
+    { singerCap: false, titleCap: false, gap: false },
+  ]
+  const fits = (entry: (typeof pool)[number], tier: Tier) => {
+    if (tier.singerCap) {
+      for (const key of entry.singers) {
+        if ((pickedSingerCount.get(key) ?? 0) >= maxPerSinger) return false
       }
     }
-    const picked = pool.splice(pickIdx, 1)[0]
+    if (tier.titleCap && entry.title) {
+      if ((pickedTitleCount.get(entry.title) ?? 0) >= maxPerTitle) return false
+    }
+    if (tier.gap) {
+      for (const key of entry.singers) {
+        const last = lastSingerAt.get(key)
+        if (last != null && result.length - last <= SINGER_MIN_GAP) return false
+      }
+    }
+    return true
+  }
+
+  while (pool.length) {
+    let allowed: typeof pool = []
+    for (const tier of tiers) {
+      allowed = pool.filter((entry) => fits(entry, tier))
+      if (allowed.length) break
+    }
+    const picked = allowed[pickWeighted(allowed)]
+    pool.splice(pool.indexOf(picked), 1)
     result.push(picked.item)
-    const keys = singerKeys(picked.item)
-    if (keys.size) {
-      recent.push(keys)
-      if (recent.length > SINGER_WINDOW) recent.shift()
+    for (const key of picked.singers) {
+      pickedSingerCount.set(key, (pickedSingerCount.get(key) ?? 0) + 1)
+      lastSingerAt.set(key, result.length - 1)
     }
+    if (picked.title) pickedTitleCount.set(picked.title, (pickedTitleCount.get(picked.title) ?? 0) + 1)
   }
   return result
-}
-
-// 同歌名不同歌手演绎的版本每次生成队列时只有小概率放入一首（很偶尔出现）
-const RARE_SONG_CHANCE = 0.15
-
-const pickWeightedSong = (
-  songs: AnyListen.Music.MusicInfo[],
-  weights: number[]
-): AnyListen.Music.MusicInfo | null => {
-  const candidates = songs
-    .map((song, idx) => ({ song, weight: weights[idx] ?? 0 }))
-    .filter((entry) => entry.weight > 0)
-  if (!candidates.length) return null
-  let roll = Math.random() * candidates.reduce((sum, entry) => sum + entry.weight, 0)
-  for (const entry of candidates) {
-    roll -= entry.weight
-    if (roll <= 0) return entry.song
-  }
-  return candidates[candidates.length - 1].song
 }
 
 // ===== 全网在线歌曲 =====
@@ -499,68 +651,764 @@ const pickWeightedKeyword = (items: Array<{ name: string; score: number }>, coun
   return picked
 }
 
+// 兜底探索词库：热榜接口不可用（当前音源不支持 hotSearch）时用它保证电台的随机探索维度
+const FALLBACK_EXPLORE_KEYWORDS = [
+  '华语流行',
+  '经典老歌',
+  '粤语金曲',
+  '国风',
+  '民谣',
+  '轻摇滚',
+  'R&B',
+  '怀旧金曲',
+  '90年代',
+  '甜蜜情歌',
+  '治愈系',
+  '英文经典',
+  '日语歌',
+  '咖啡厅',
+  'live现场',
+  '夜车',
+]
+// 随机探索用的歌手池：随机抽真实歌手做搜索词，结果是与风格多样、真实的整首歌
+// （热榜词多是歌名，搜出来全是同歌名翻唱，和「同歌名限 1 首」冲突）
+const EXPLORE_ARTISTS = [
+  '周杰伦',
+  '陈奕迅',
+  '林俊杰',
+  '邓紫棋',
+  '薛之谦',
+  '毛不易',
+  '周深',
+  '王菲',
+  '五月天',
+  '张学友',
+  '刘德华',
+  '陈小春',
+  '王力宏',
+  '陶喆',
+  '孙燕姿',
+  '蔡依林',
+  '张惠妹',
+  '李荣浩',
+  '汪苏泷',
+  '许嵩',
+  '赵雷',
+  '朴树',
+  '李健',
+  '那英',
+  '莫文蔚',
+  '梁静茹',
+  '张韶涵',
+  '王心凌',
+  '杨千嬅',
+  '容祖儿',
+  '李克勤',
+  '谭咏麟',
+  '张国荣',
+  '梅艳芳',
+  '陈慧娴',
+  '郑秀文',
+  '周华健',
+  '任贤齐',
+  '张信哲',
+  '林忆莲',
+  '伍佰',
+  '齐秦',
+  '王杰',
+  '孙楠',
+  '刀郎',
+  '汪峰',
+  '许巍',
+  '凤凰传奇',
+  '老狼',
+  '逃跑计划',
+  '新裤子',
+  '草东没有派对',
+  '万能青年旅店',
+  '告五人',
+  '房东的猫',
+  '陈粒',
+  '郭顶',
+  '徐佳莹',
+  '田馥甄',
+  '林宥嘉',
+  '萧敬腾',
+  '方大同',
+  '张杰',
+  '张碧晨',
+  '单依纯',
+  '周传雄',
+  '光良',
+  '阿杜',
+  '张宇',
+  '叶倩文',
+]
+
+// 各风格歌手池：每个电台按权重抽 3 个偏好风格 + 1 个「其他风格」，每路随机抽一个歌手去搜索，
+// 各路结果在排队时轮流交错（流行→国风→粤语→英文→…），绝不连着单一曲风
+const STYLE_STREAM_POOLS: Array<{ key: string; weight: number; artists: string[] }> = [
+  { key: 'pop', weight: 2, artists: EXPLORE_ARTISTS },
+  {
+    key: 'cantonese',
+    weight: 1.6,
+    artists: [
+      '陈奕迅',
+      '杨千嬅',
+      '容祖儿',
+      '李克勤',
+      '谭咏麟',
+      '张国荣',
+      '梅艳芳',
+      '陈慧娴',
+      '郑秀文',
+      '张学友',
+      '刘德华',
+      '陈小春',
+      '叶倩文',
+      '林子祥',
+      '王菲',
+      '邓紫棋',
+      '古巨基',
+      '谢安琪',
+      '薛凯琪',
+      '卫兰',
+      '张敬轩',
+      '陈柏宇',
+      '周柏豪',
+      '吴雨霏',
+      '侧田',
+      '洪卓立',
+      '许志安',
+      '苏永康',
+      '许冠杰',
+      'Beyond',
+      '达明一派',
+      '草蜢',
+      '郭富城',
+      '黎明',
+      '陈百强',
+      '罗文',
+    ],
+  },
+  {
+    key: 'guofeng',
+    weight: 1.6,
+    artists: [
+      '周深',
+      '银临',
+      '李常超',
+      '等什么君',
+      '音频怪物',
+      'HITA',
+      '河图',
+      '司南',
+      '双笙',
+      '排骨教主',
+      '小曲儿',
+      '叶里',
+      '不才',
+      '慕寒',
+      '贰婶',
+      '萧忆情',
+      '西瓜JUN',
+      '奇然',
+      '沈谧仁',
+      '少司命',
+      '以冬',
+      '伦桑',
+      '五音Jw',
+      '音阙诗听',
+      'KBShinya',
+      '哦漏',
+      '泥鳅Niko',
+      '祖娅纳惜',
+      '佑可猫',
+      '王珮瑜',
+    ],
+  },
+  {
+    key: 'western',
+    weight: 1.6,
+    artists: [
+      'Taylor Swift',
+      'Ed Sheeran',
+      'Adele',
+      'Bruno Mars',
+      'Coldplay',
+      'Maroon 5',
+      'Justin Bieber',
+      'Billie Eilish',
+      'The Weeknd',
+      'Imagine Dragons',
+      'OneRepublic',
+      'Linkin Park',
+      'Avril Lavigne',
+      'Westlife',
+      'Celine Dion',
+      'Michael Jackson',
+      'Queen',
+      'Eminem',
+      'Rihanna',
+      'Katy Perry',
+      'Lady Gaga',
+      'Ariana Grande',
+      'Shawn Mendes',
+      'Charlie Puth',
+      'Dua Lipa',
+      'Post Malone',
+      'Selena Gomez',
+      'Sam Smith',
+      'Jason Mraz',
+      'Troye Sivan',
+      'Lauv',
+      'Alan Walker',
+      'The Chainsmokers',
+      'Olivia Rodrigo',
+      'Harry Styles',
+      'Sia',
+    ],
+  },
+  {
+    key: 'rap',
+    weight: 1,
+    artists: [
+      'GAI周延',
+      '艾热',
+      '王以太',
+      '派克特',
+      '法老',
+      '幼稚园杀手',
+      '满舒克',
+      'Tizzy T',
+      '姜云升',
+      '马思唯',
+      'Higher Brothers',
+      'Jony J',
+      'MC HotDog',
+      '谢帝',
+      '乃万',
+      'VAVA',
+      '万妮达',
+      '宝石Gem',
+      '艾福杰尼',
+      '功夫胖',
+      '刘聪',
+      'C-Block',
+      '頑童MJ116',
+      '蛋堡',
+      '龙胆紫',
+      '爽子',
+      '天府事变',
+      '直火帮',
+      'Capper',
+      '沙一汀',
+      '杨和苏',
+    ],
+  },
+  {
+    key: 'country',
+    weight: 1,
+    artists: [
+      'Luke Combs',
+      'Morgan Wallen',
+      'Chris Stapleton',
+      'Blake Shelton',
+      'Keith Urban',
+      'Carrie Underwood',
+      'Dolly Parton',
+      'Johnny Cash',
+      'John Denver',
+      'Shania Twain',
+      'Kenny Rogers',
+      'Lady A',
+      'Kacey Musgraves',
+      'Zach Bryan',
+      'Kane Brown',
+      'Thomas Rhett',
+      'Brad Paisley',
+      'Tim McGraw',
+      'Faith Hill',
+      'Miranda Lambert',
+      'Eric Church',
+      'Rascal Flatts',
+      'Florida Georgia Line',
+      'Willie Nelson',
+      'Hank Williams',
+      'Waylon Jennings',
+      'Alan Jackson',
+      'Garth Brooks',
+      'Trisha Yearwood',
+      'Maren Morris',
+      'Luke Bryan',
+      'Sam Hunt',
+      'Dan + Shay',
+      'Old Dominion',
+      'Midland',
+    ],
+  },
+]
+// 「其他风格」池：摇滚/民谣/独立/R&B/日韩等，保证什么口味都能混进来
+const OTHER_EXPLORE_ARTISTS = [
+  '朴树',
+  '赵雷',
+  '许巍',
+  '汪峰',
+  '万能青年旅店',
+  '草东没有派对',
+  '告五人',
+  '陈粒',
+  '房东的猫',
+  '郭顶',
+  '逃跑计划',
+  '新裤子',
+  '痛仰',
+  '刺猬',
+  '五条人',
+  '马頔',
+  '宋冬野',
+  '李志',
+  '陈绮贞',
+  '张悬',
+  '苏打绿',
+  '吴青峰',
+  '田馥甄',
+  '徐佳莹',
+  '林宥嘉',
+  '萧敬腾',
+  '方大同',
+  '王若琳',
+  '李荣浩',
+  '薛之谦',
+  '陶喆',
+  '谢霆锋',
+  '汪苏泷',
+  '许嵩',
+  '后弦',
+  '米津玄師',
+  'YOASOBI',
+  'Ado',
+  'あいみょん',
+  'King Gnu',
+  'Official髭男dism',
+  'Aimer',
+  'LiSA',
+  'ヨルシカ',
+  'RADWIMPS',
+  '宇多田ヒカル',
+  '中島美嘉',
+  'BIGBANG',
+  'BLACKPINK',
+  'IU',
+  'EXO',
+  '防弹少年团',
+  '蔡依林',
+  '萧亚轩',
+  '孙燕姿',
+  '梁静茹',
+  '张惠妹',
+  '莫文蔚',
+  '那英',
+  '林忆莲',
+  '张信哲',
+  '周华健',
+  '任贤齐',
+  '张韶涵',
+  '王心凌',
+  'S.H.E',
+  '飞儿乐团',
+  '信乐团',
+  '五月天',
+  '伍佰',
+  '齐秦',
+  '王杰',
+  '童安格',
+  '李宗盛',
+  '罗大佑',
+  '苏芮',
+  '赵传',
+  '郑智化',
+  '姜育恒',
+]
+
+// 风格向量 V2：艺人 → 风格池索引 + 语种识别 + 相似度打分（不依赖本地文件夹也能精准匹配）
+const ARTIST_STYLE_INDEX = new Map<string, string>()
+for (const pool of STYLE_STREAM_POOLS) {
+  for (const artist of pool.artists) ARTIST_STYLE_INDEX.set(t2s(artist).toLowerCase(), pool.key)
+}
+const inferStyleFromSinger = (singer?: string): string => {
+  for (const part of splitSingers(singer ?? '')) {
+    const key = ARTIST_STYLE_INDEX.get(t2s(part).toLowerCase())
+    if (key) return key
+  }
+  return ''
+}
+// 本地/下载歌曲的文件夹名 → 风格（下载文件夹通常就是用户自己按曲风分的）；
+// 未知歌手歌曲没它时风格只能瞎猜 pop/古风，心动模式就会跑偏
+const inferStyleFromFolder = (folder?: string): string => {
+  const f = normalizeTag(folder)
+  if (!f) return ''
+  if (/古风|国风|中国风|戏腔|仙侠|古风歌曲/.test(f)) return 'guofeng'
+  if (/粤语|港乐|广东歌|粤语歌/.test(f)) return 'cantonese'
+  if (/英文|欧美|英语/.test(f)) return 'western'
+  if (/说唱|rap|hip-?hop|嘻哈/.test(f)) return 'rap'
+  if (/乡村|country/.test(f)) return 'country'
+  return ''
+}
+type ClueLang = 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'unknown'
+const detectTextLang = (text?: string): ClueLang => {
+  const s = text ?? ''
+  if (/[぀-ヿ]/.test(s)) return 'ja'
+  if (/[가-힯ᄀ-ᇿ㄰-㆏]/.test(s)) return 'ko'
+  const cjk = (s.match(/[㐀-鿿]/g) ?? []).length
+  const latin = (s.match(/[A-Za-z]/g) ?? []).length
+  if (cjk === 0 && latin >= 2) return 'en'
+  if (cjk > 0) return 'zh'
+  return 'unknown'
+}
+const detectSongLang = (song: { name?: string; singer?: string }): ClueLang => {
+  const byName = detectTextLang(song.name)
+  if (byName === 'ja' || byName === 'ko' || byName === 'en') return byName
+  const bySinger = detectTextLang(song.singer)
+  if (bySinger === 'en' || bySinger === 'ja' || bySinger === 'ko') return bySinger
+  if (byName === 'zh' || bySinger === 'zh') return 'zh'
+  return 'unknown'
+}
+const getSongLang = (song: { name?: string; singer?: string }, styleHint?: string): ClueLang => {
+  const singerStyle = inferStyleFromSinger(song.singer)
+  if (styleHint === 'cantonese' || singerStyle === 'cantonese') return 'yue'
+  const lang = detectSongLang(song)
+  if (lang === 'unknown' && (styleHint === 'western' || styleHint === 'country' || singerStyle === 'western' || singerStyle === 'country')) return 'en'
+  return lang
+}
+const JA_ARTISTS = ['米津玄師', 'YOASOBI', 'Ado', 'あいみょん', 'King Gnu', 'Official髭男dism', 'Aimer', 'LiSA', 'ヨルシカ', 'RADWIMPS', '宇多田ヒカル', '中島美嘉']
+const KO_ARTISTS = ['BIGBANG', 'BLACKPINK', 'IU', 'EXO', '防弹少年团']
+interface ClueProfile {
+  song: AnyListen.Music.MusicInfo
+  folder: string
+  style: string
+  lang: ClueLang
+}
+const resolveClueFolder = (
+  clue: AnyListen.Music.MusicInfo,
+  folderMap: Map<string, string>,
+  allSongs: AnyListen.Music.MusicInfo[]
+): string => {
+  let folder = folderMap.get(clue.id) ?? ''
+  if (folder) return folder
+  const clueTitle = normalizeTitle(clue.name ?? '', clue.singer ?? '')
+  const clueKey = `${clueTitle}::${normalizeSingerKey(clue.singer ?? '')}`
+  for (const s of allSongs) {
+    const key = `${normalizeTitle(s.name ?? '', s.singer)}::${normalizeSingerKey(s.singer ?? '')}`
+    if (key === clueKey) return folderMap.get(s.id) ?? ''
+  }
+  return ''
+}
+const getClueProfile = (
+  clue: AnyListen.Music.MusicInfo,
+  folderMap: Map<string, string>,
+  allSongs: AnyListen.Music.MusicInfo[]
+): ClueProfile => {
+  const folder = resolveClueFolder(clue, folderMap, allSongs)
+  const singerStyle = inferStyleFromSinger(clue.singer)
+  const folderStyle = inferStyleFromFolder(folder)
+  const stored = getSongStyle(clue)
+  const storedStyle = stored && stored !== 'heartbeat' && stored !== 'taste' ? stored : ''
+  let lang = detectSongLang(clue)
+  if (singerStyle === 'cantonese' || folderStyle === 'cantonese') lang = 'yue'
+  else if (lang === 'unknown' && (singerStyle === 'western' || folderStyle === 'western')) lang = 'en'
+  // 文件夹风格（本地下载时用户自己分的类）优先于电台历史上猜出来的 storedStyle，避免旧猜测带偏
+  let style = singerStyle || folderStyle || storedStyle
+  if (!style) {
+    if (lang === 'en') style = 'western'
+    else if (lang === 'ja' || lang === 'ko') style = 'other'
+  }
+  return { song: clue, folder, style, lang }
+}
+interface HeartbeatMatchResult {
+  norm: number
+  percent: number
+  detail: string
+}
+const computeHeartbeatMatch = (
+  song: AnyListen.Music.MusicInfo,
+  clue: ClueProfile,
+  songFolder: string
+): HeartbeatMatchResult => {
+  const singerStyle = inferStyleFromSinger(song.singer)
+  let songStyle = getSongStyle(song)
+  if (!songStyle || songStyle === 'heartbeat' || songStyle === 'taste') songStyle = singerStyle
+  if (!songStyle) {
+    if (detectSongLang(song) === 'en') songStyle = 'western'
+  }
+  const songLang = getSongLang(song, songStyle)
+  let norm = 0.12
+  const details: string[] = []
+  const clueLang = clue.lang
+  const langEqual = clueLang !== 'unknown' && songLang !== 'unknown' && clueLang === songLang
+  const bothChinese =
+    (clueLang === 'zh' || clueLang === 'yue') && (songLang === 'zh' || songLang === 'yue')
+  if (langEqual) {
+    norm += 0.42
+    details.push('lang')
+  } else if (bothChinese) {
+    norm += 0.14
+  }
+  if (clue.style && songStyle) {
+    if (clue.style === songStyle) {
+      norm += 0.3
+      details.push('style')
+    } else if (
+      (clue.style === 'western' && songStyle === 'country') ||
+      (clue.style === 'country' && songStyle === 'western')
+    ) {
+      norm += 0.14
+    }
+  }
+  if (clue.folder && songFolder && clue.folder === songFolder) {
+    norm += 0.24
+    details.push('folder')
+  }
+  if (clue.style && singerStyle && clue.style === singerStyle) {
+    norm += 0.08
+    details.push('singerStyle')
+  }
+  // 语种硬错配：把相似度压到很低（英文线索不会混进中文歌）
+  if (clueLang !== 'unknown' && songLang !== 'unknown' && clueLang !== songLang && !bothChinese) {
+    norm = Math.min(norm, 0.16)
+  }
+  if (!details.length) details.push('vibe')
+  norm = Math.max(0.05, Math.min(0.99, norm))
+  return { norm, percent: Math.round(norm * 100), detail: details.join(',') }
+}
+
+const pickExploreArtistFrom = (artists: string[]): string => {
+  const fresh = artists.filter((a) => !recentQuerySingers.includes(a))
+  return pickRandom(fresh.length ? fresh : artists, 1)[0] ?? ''
+}
+const pickWeightedStreams = <T extends { weight: number }>(items: T[], count: number): T[] => {
+  const pool = [...items]
+  const picked: T[] = []
+  while (pool.length && picked.length < count) {
+    const total = pool.reduce((sum, item) => sum + item.weight, 0)
+    let roll = Math.random() * total
+    let idx = pool.length - 1
+    for (let i = 0; i < pool.length; i++) {
+      roll -= pool[i].weight
+      if (roll <= 0) {
+        idx = i
+        break
+      }
+    }
+    picked.push(pool.splice(idx, 1)[0])
+  }
+  return picked
+}
+// ε-greedy 风格流选择：ε 自适应（近期完播率高→更大胆探索，快跳多→收紧），其余按「基础权重 × 风格反馈系数」加权抽样
+const pickStyleStreamPools = (count: number): typeof STYLE_STREAM_POOLS => {
+  if (Math.random() < getExplorationRate()) {
+    const pool = [...STYLE_STREAM_POOLS]
+    const picked: typeof STYLE_STREAM_POOLS = []
+    while (pool.length && picked.length < count) {
+      picked.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0])
+    }
+    return picked
+  }
+  const weighted = STYLE_STREAM_POOLS.map((item) => ({
+    ...item,
+    weight: Math.max(0.15, item.weight * getStyleFeedbackMultiplier(item.key)),
+  }))
+  return pickWeightedStreams(weighted, count)
+}
+
 let cachedHotKeywords: string[] = []
 const getRandomHotKeywords = async (): Promise<string[]> => {
-  const sources = getRadioSearchSources()
-  if (!sources.length) return []
-  for (const source of pickRandom(sources, 2)) {
-    try {
-      const list = await Promise.race([
-        getHotSearchData(source.extensionId, source.id),
-        new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 2000)),
-      ])
-      const keywords = list.map((k) => k.trim()).filter((k) => k && !/dj|remix|伴奏|铃声/i.test(k))
-      if (keywords.length) {
-        cachedHotKeywords = keywords
-        return pickRandom(keywords, 4)
-      }
-    } catch {}
-  }
-  return cachedHotKeywords.length ? pickRandom(cachedHotKeywords, 4) : []
+  try {
+    const resources = get(resourceList).resources
+    const hotResources = (resources.hotSearch ?? []) as Array<{ extensionId?: string; id?: string }>
+    const sources = hotResources
+      .filter((s): s is { extensionId: string; id: string } => !!s?.extensionId && !!s?.id)
+      .map((s) => ({ extensionId: s.extensionId, id: s.id }))
+    for (const source of pickRandom(sources, 2)) {
+      try {
+        const list = await Promise.race([
+          getHotSearchData(source.extensionId, source.id),
+          new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 2000)),
+        ])
+        const keywords = list.map((k) => k.trim()).filter((k) => k && !/dj|remix|伴奏|铃声/i.test(k))
+        if (keywords.length) {
+          cachedHotKeywords = keywords
+          return pickRandom(keywords, 4)
+        }
+      } catch {}
+    }
+  } catch {}
+  return cachedHotKeywords.length ? pickRandom(cachedHotKeywords, 4) : pickRandom(FALLBACK_EXPLORE_KEYWORDS, 4)
 }
 
 interface RadioQuery {
   text: string
   /** 曲风分类关键词：搜出来同名词的（如「古风 - xxx」）是噪音，要过滤 */
   isTag?: boolean
+  /** 这条查询所属的风格流（pop/cantonese/guofeng/western/rap/country/other/random/taste/heartbeat） */
+  style?: string
 }
 
-const buildSearchQueries = async (data: RadioData, seed: AnyListen.Music.MusicInfo | null): Promise<RadioQuery[]> => {
-  if (seed) {
-    // 以歌为锚：同歌手 / 同名（找其他歌手版本，按稀有规则处理）/ 同专辑 / 同曲风分类
-    const album = (seed.meta?.albumName ?? '').trim()
-    const tag = data.folderMap.get(seed.id)
-    const queries: RadioQuery[] = [
-      { text: splitSingers(seed.singer ?? '')[0] ?? '' },
-      { text: seed.name ?? '' },
-      { text: album },
-      { text: tag ?? '', isTag: true },
-    ]
-    return uniqQueries(queries).slice(0, 4)
-  }
+const rememberQuerySinger = (name?: string) => {
+  if (!name) return
+  const idx = recentQuerySingers.indexOf(name)
+  if (idx >= 0) recentQuerySingers.splice(idx, 1)
+  recentQuerySingers.push(name)
+  if (recentQuerySingers.length > 4) recentQuerySingers.shift()
+}
+
+const buildSearchQueries = async (
+  data: RadioData,
+  heartbeatClues: AnyListen.Music.MusicInfo[] | null
+): Promise<RadioQuery[]> => {
   const { singers, tags } = buildTasteKeywords(data)
-  if (radioState.mode === 'random') {
-    const hot = await getRandomHotKeywords()
-    return uniqQueries([
-      ...hot.map((text) => ({ text })),
-      ...pickWeightedKeyword(tags, 1).map((text) => ({ text, isTag: true })),
-      ...pickWeightedKeyword(singers, 1).map((text) => ({ text })),
-    ]).slice(0, 4)
+  const clues = heartbeatClues && heartbeatClues.length ? heartbeatClues : null
+  const heartbeatClue = clues?.[0] ?? null
+  if (heartbeatClue) {
+    // 心动 V2：先给每条线索做「语种 + 曲风 + 分类文件夹」画像，再按语种选搜索池——
+    // 英文线索只搜欧美歌手池，粤语线索只搜粤语歌手池，中文线索走同分类/偏好分类；
+    // 每条查询带真实曲风标签，供候选过滤与相似度打分使用
+    const clueList = clues ?? [heartbeatClue]
+    const profiles = clueList.map((clue) => getClueProfile(clue, data.folderMap, data.allSongs))
+    const primary = profiles[0]!
+    const primaryLang = primary.lang
+    const primaryStyle = primary.style
+    const clueSingerNorms = new Set(
+      clueList.flatMap((c) => splitSingers(c.singer ?? '').map((s) => normalizeTag(s)).filter(Boolean))
+    )
+    const queries: RadioQuery[] = []
+    // 本地曲库已有很多的歌手优先级调低：搜索结果大量会被本地去重吃掉，换没听过的歌手才有新歌
+    const localSingerNorms = new Set<string>()
+    for (const s of data.allSongs) {
+      for (const part of splitSingers(s.singer ?? '')) {
+        const norm = normalizeTag(part)
+        if (norm) localSingerNorms.add(norm)
+      }
+    }
+    const addPoolArtist = (poolKey: string, style = poolKey) => {
+      const pool = STYLE_STREAM_POOLS.find((p) => p.key === poolKey)
+      if (!pool) return
+      const artists = pool.artists.filter((a) => {
+        const norm = normalizeTag(a)
+        return !clueSingerNorms.has(norm) && !recentQuerySingers.includes(a)
+      })
+      const fresh = artists.filter((a) => !localSingerNorms.has(normalizeTag(a)))
+      const pickFrom = fresh.length ? fresh : artists.length ? artists : pool.artists
+      const artist = pickRandom(pickFrom, 1)[0]
+      if (artist) queries.push({ text: artist, style })
+    }
+    const addFolderPeers = (profile: ClueProfile, style: string) => {
+      if (!profile.folder) return
+      const tagStyle = style || 'heartbeat'
+      queries.push({ text: profile.folder, isTag: true, style: tagStyle })
+      const peers: string[] = []
+      for (const s of data.allSongs) {
+        if (data.folderMap.get(s.id) !== profile.folder) continue
+        for (const part of splitSingers(s.singer ?? '')) {
+          const key = part.trim()
+          if (!key) continue
+          const norm = normalizeTag(key)
+          if (clueSingerNorms.has(norm) || recentQuerySingers.includes(key)) continue
+          if (!peers.some((p) => normalizeTag(p) === norm)) peers.push(key)
+        }
+      }
+      if (peers.length) {
+        const peer = pickRandom(peers, 1)[0]
+        if (peer) queries.push({ text: peer, style: tagStyle })
+      }
+    }
+    const primaryPoolStyle =
+      primaryStyle || (primaryLang === 'en' ? 'western' : primaryLang === 'ja' || primaryLang === 'ko' ? 'other' : '')
+
+    if (primaryLang === 'en') {
+      if (primary.folder) queries.push({ text: primary.folder, isTag: true, style: 'western' })
+      addPoolArtist(primaryStyle === 'country' ? 'country' : 'western')
+      addPoolArtist('western')
+      if (Math.random() < 0.4) addPoolArtist('country')
+    } else if (primaryLang === 'yue') {
+      if (primary.folder) addFolderPeers(primary, 'cantonese')
+      addPoolArtist('cantonese')
+      addPoolArtist('cantonese')
+    } else if (primaryLang === 'zh') {
+      if (primary.folder) addFolderPeers(primary, primaryPoolStyle || 'heartbeat')
+      const styleKey = primaryStyle || (Math.random() < 0.5 ? 'pop' : 'guofeng')
+      // 线索歌不在歌手池里时，把所选搜索流作为它的有效曲风（同曲风匹配才有依据）
+      if (!primary.style) {
+        primary.style = styleKey
+        setSongStyle(primary.song, styleKey)
+      }
+      addPoolArtist(styleKey)
+      if (!primary.folder) addPoolArtist('pop')
+      if (queries.length < 3) addPoolArtist(styleKey)
+    } else if (primaryLang === 'ja' || primaryLang === 'ko') {
+      const pool = primaryLang === 'ja' ? JA_ARTISTS : KO_ARTISTS
+      const fresh = pool.filter((a) => !recentQuerySingers.includes(a) && !clueSingerNorms.has(normalizeTag(a)))
+      const artist = pickRandom(fresh.length ? fresh : pool, 1)[0]
+      if (artist) queries.push({ text: artist, style: 'other' })
+      if (primary.folder) queries.push({ text: primary.folder, isTag: true, style: 'other' })
+    } else if (primaryPoolStyle) {
+      if (primary.folder) addFolderPeers(primary, primaryPoolStyle)
+      addPoolArtist(primaryPoolStyle)
+    }
+    // 附加线索：每条补 1 个查询，按它自己的语种/曲风选歌
+    for (const profile of profiles.slice(1)) {
+      const styleHint = profile.style || (profile.lang === 'en' ? 'western' : profile.lang === 'yue' ? 'cantonese' : '')
+      if (profile.lang === 'ja' || profile.lang === 'ko') {
+        const pool = profile.lang === 'ja' ? JA_ARTISTS : KO_ARTISTS
+        const artist = pickRandom(pool, 1)[0]
+        if (artist) queries.push({ text: artist, style: 'other' })
+      } else if (styleHint) {
+        addPoolArtist(styleHint)
+      } else if (profile.folder) {
+        queries.push({ text: profile.folder, isTag: true, style: 'heartbeat' })
+      }
+    }
+    // 无法判定语种/曲风：退回通用探索歌手，保证队列不空
+    if (!queries.length) {
+      const artist =
+        pickRandom(EXPLORE_ARTISTS.filter((a) => !recentQuerySingers.includes(a)), 1)[0] ??
+        pickRandom(EXPLORE_ARTISTS, 1)[0]
+      if (artist) queries.push({ text: artist, style: 'pop' })
+    }
+    const result = uniqQueries(queries).slice(0, 4)
+    for (const q of result) if (!q.isTag) rememberQuerySinger(q.text)
+    console.log('[radio] heartbeat brain', {
+      clues: profiles.map((p) => ({
+        name: p.song.name,
+        singer: p.song.singer,
+        lang: p.lang,
+        style: p.style,
+        folder: p.folder,
+      })),
+      queries: result.map((q) => `${q.text}${q.isTag ? '#tag' : ''}[${q.style}]`).join(' | '),
+    })
+    return result
   }
-  // 个人模式：高权重曲风 tag + 高权重歌手 + 会话内发现的在线歌手 + 随机 tag/热榜词保新鲜度
-  const [topSinger, fallbackSinger] = pickWeightedKeyword(singers, 2)
-  const sessionSinger = pickRandom(
-    Array.from(sessionOnlineSingers).filter((s) => s !== topSinger),
-    1
-  )[0]
-  const freshTag = pickRandom(tags, 1)[0]?.name
-  const freshKeyword = freshTag ?? (await getRandomHotKeywords())[0] ?? ''
-  return uniqQueries([
-    ...pickWeightedKeyword(tags, 1).map((text) => ({ text, isTag: true })),
-    ...(topSinger ? [{ text: topSinger }] : []),
-    { text: sessionSinger ?? fallbackSinger ?? '' },
-    ...(freshKeyword ? [{ text: freshKeyword, isTag: !!freshTag }] : []),
-  ]).slice(0, 4)
+  // 个人模式：多风格路混合 —— 按权重抽 3 个偏好风格池（华语流行/粤语/国风/英文/说唱/乡村）+ 1 个「其他风格」池，
+  // 每路随机抽一个该风格的歌手做搜索词；各流结果在排队时轮流交错，保证风格混合
+  const queries: RadioQuery[] = []
+  for (const pool of pickStyleStreamPools(3)) {
+    const artist = pickExploreArtistFrom(pool.artists)
+    if (artist) queries.push({ text: artist, style: pool.key })
+  }
+  const otherArtist = pickExploreArtistFrom(OTHER_EXPLORE_ARTISTS)
+  if (otherArtist) queries.push({ text: otherArtist, style: 'other' })
+  // 偶尔（30%）把最后一路换成个人偏好（收藏歌手或本地曲风 tag），保留个性化
+  if (queries.length && Math.random() < 0.3) {
+    const freshSingers = singers.filter((s) => !recentQuerySingers.includes(s.name))
+    const singerQuery = pickWeightedKeyword(freshSingers.length ? freshSingers : singers, 1)[0] ?? ''
+    const freshTag = pickRandom(tags, 1)[0]?.name ?? ''
+    if (singerQuery) queries[queries.length - 1] = { text: singerQuery, style: 'taste' }
+    else if (freshTag) queries[queries.length - 1] = { text: freshTag, isTag: true, style: 'taste' }
+  }
+  const result = uniqQueries(queries).slice(0, 4)
+  for (const q of result) if (!q.isTag) rememberQuerySinger(q.text)
+  return result
 }
 
 const uniqQueries = (queries: RadioQuery[]): RadioQuery[] => {
@@ -570,14 +1418,13 @@ const uniqQueries = (queries: RadioQuery[]): RadioQuery[] => {
     const text = query.text.trim()
     if (!text || seen.has(text)) continue
     seen.add(text)
-    result.push({ text, isTag: query.isTag })
+    result.push({ text, isTag: query.isTag, ...(query.style ? { style: query.style } : {}) })
   }
   return result
 }
 
-const SEARCH_TASK_WAIT = 3000
-const SEARCH_MAX_WAIT = 2600
-const SEARCH_MIN_RESULTS = 24
+const SEARCH_TASK_WAIT = 22000
+const SEARCH_MAX_WAIT = 8000
 const waitWithFallback = <T>(promise: Promise<T>, timeout: number, fallback: T): Promise<T> =>
   Promise.race([
     promise,
@@ -587,9 +1434,9 @@ const waitWithFallback = <T>(promise: Promise<T>, timeout: number, fallback: T):
   ]).catch(() => fallback)
 
 // 过滤：高光片段/短音频、伴奏/纯音乐、名字或歌手乱填的在线结果
-const MIN_RADIO_INTERVAL_SECONDS = 90
+const MIN_RADIO_INTERVAL_SECONDS = 120
 const JUNK_SONG_RXP =
-  /伴奏|纯音乐|消音|伴唱|卡拉\s*ok|karaoke|off\s*vocal|instrument|演奏版|钢琴版|吉他版|八音盒|铃声|试听|片段|串烧|车载|\bdj\b|dj版|remix/i
+  /伴奏|纯音乐|纯音|纯享|消音|伴唱|卡拉\s*ok|karaoke|off\s*vocal|instrument|演奏版|钢琴版|吉他版|八音盒|铃声|试听|片段|串烧|车载|\bdj\b|dj版|remix|轻音乐|纯享|钢琴曲|钢琴|小提琴|大提琴|古筝|二胡|笛子|葫芦丝|萨克斯|吉他曲|吉他独奏|独奏|器乐|民乐|交响|管弦|协奏|奏鸣|练习曲|变奏曲|组曲|圆舞曲|摇篮曲|助眠|白噪音|冥想|瑜伽|胎教|bgm|ost|soundtrack|sonata|concerto|etude|symphony|nocturne|waltz|bolero|hifi无损|简谱|钢琴谱|吉他谱|红白歌会|精华版|无损|歌单|音乐库|\s\+\s.*\s\+\s/i
 const parseIntervalSeconds = (interval?: string | null): number | null => {
   if (!interval) return null
   const parts = interval.split(':').map((n) => parseInt(n, 10))
@@ -599,181 +1446,1133 @@ const parseIntervalSeconds = (interval?: string | null): number | null => {
   const sec = parseInt(interval, 10)
   return Number.isNaN(sec) ? null : sec
 }
+const WEIRD_META_RXP = /(?:https?:\/\/|www\.|\.com\b|\.cn\b|\.net\b|\.mp3\b|\.flac\b|_cl\b|_mv\b)/i
 const isUsableOnlineSong = (item: AnyListen.Music.MusicInfoOnline) => {
   const name = (item.name ?? '').trim()
   const singer = (item.singer ?? '').trim()
   if (!name || !singer) return false
-  if (name.length > 45) return false
+  if (name.length > 40 || singer.length > 28) return false
   if (/未知|unknown|佚名/i.test(singer)) return false
   if (JUNK_SONG_RXP.test(name) || JUNK_SONG_RXP.test(singer)) return false
+  // 离谱元数据：链接/文件名后缀类垃圾
+  if (WEIRD_META_RXP.test(name) || WEIRD_META_RXP.test(singer)) return false
   const interval = parseIntervalSeconds(item.interval)
   if (interval != null && interval < MIN_RADIO_INTERVAL_SECONDS) return false
+  const singerParts = splitSingers(singer)
+  // 歌手字段塞一堆名字（离谱合作/杜撰）直接剔除
+  if (singerParts.length > 2) return false
+  // 歌名里写了歌手名（如「程响-怎么能忘了」）→ 元数据离谱，剔除
+  const rawName = t2s(name).toLowerCase().replace(/\s+/g, '')
+  const titleNorm = normalizeTitle(name, singer)
+  for (const part of singerParts) {
+    const key = normalizeTag(part).replace(/\s+/g, '')
+    if (key.length >= 2 && (rawName.includes(key) || (titleNorm && titleNorm.includes(key)))) return false
+  }
+  // 歌名里几乎没有有效字符（纯符号/乱码）
+  const usefulChars = (t2s(name).match(/[一-鿿A-Za-z0-9]/g) ?? []).length
+  if (usefulChars < Math.min(2, name.length)) return false
   return true
 }
 
-const searchOnlineSongs = async (queries: RadioQuery[]): Promise<AnyListen.Music.MusicInfoOnline[]> => {
+interface RadioQueryResult {
+  query: RadioQuery
+  list: AnyListen.Music.MusicInfoOnline[]
+}
+const SEARCH_CACHE_TTL = 10 * 60 * 1000
+const searchQueryCache = new Map<string, { at: number; list: AnyListen.Music.MusicInfoOnline[] }>()
+const searchOnlineSongs = async (queries: RadioQuery[]): Promise<RadioQueryResult[]> => {
   const sources = getRadioMusicSearchSources()
-  if (!queries.length || !sources.length) return []
-  const tasks: Array<{ query: RadioQuery; source: RadioSearchSource }> = []
-  for (const query of queries) {
-    const picked = sources.length > 1 ? pickRandom(sources, 2) : sources
-    for (const source of picked) tasks.push({ query, source })
-  }
-  // 边搜边收：凑够一批候选或到等待上限就先开始播放，不等慢的源
+  if (!queries.length || !sources.length) return queries.map((query) => ({ query, list: [] }))
+  const taskResults: AnyListen.Music.MusicInfoOnline[][] = queries.map(() => [])
+  const result = () => queries.map((query, i) => ({ query, list: taskResults[i] ?? [] }))
+  // 边搜边收：凑够一批候选或到等待上限就先开始，不等慢的源
   return new Promise((resolve) => {
-    const collected: AnyListen.Music.MusicInfoOnline[] = []
     let finished = 0
     let done = false
+    const totalTasks = queries.reduce((sum, _q) => sum + (sources.length > 1 ? 2 : 1), 0)
+    const totalCollected = () => taskResults.reduce((sum, list) => sum + list.length, 0)
     const finish = () => {
       if (done) return
       done = true
       clearTimeout(timer)
-      resolve(collected)
+      resolve(result())
     }
-    const timer = setTimeout(finish, SEARCH_MAX_WAIT)
-    for (const { query, source } of tasks) {
-      const queryTitle = query.isTag ? normalizeTitle(query.text) : ''
-      void waitWithFallback(
-        (async () => {
-          const { promise } = search(source.extensionId, source.id, query.text, '', 1, 30)
-          const res = await promise
-          let list = res.list ?? []
-          if (queryTitle) list = list.filter((item) => normalizeTitle(item.name ?? '', item.singer) !== queryTitle)
-          return list.filter(isUsableOnlineSong)
-        })(),
-        SEARCH_TASK_WAIT,
-        [] as AnyListen.Music.MusicInfoOnline[]
-      ).then((list) => {
-        finished++
-        if (done) return
-        collected.push(...list)
-        if (collected.length >= SEARCH_MIN_RESULTS || finished >= tasks.length) finish()
-      })
-    }
+    // 到等待上限时如果已有结果就先返回；一条都没收到则继续等任务自己返回（最多 SEARCH_TASK_WAIT）
+    const timer = setTimeout(() => {
+      if (totalCollected()) finish()
+    }, SEARCH_MAX_WAIT)
+    queries.forEach((query, qi) => {
+      const picked = sources.length > 1 ? pickRandom(sources, 2) : sources
+      // 搜索缓存：相同搜索词 10 分钟内直接复用，省掉重复网络往返
+      const cached = query.isTag ? undefined : searchQueryCache.get(query.text)
+      if (cached && Date.now() - cached.at < SEARCH_CACHE_TTL) {
+        taskResults[qi]?.push(...cached.list)
+        finished += picked.length
+        return
+      }
+      for (const source of picked) {
+        const queryTitle = query.isTag ? normalizeTitle(query.text) : ''
+        void waitWithFallback(
+          (async () => {
+            const { promise } = search(source.extensionId, source.id, query.text, '', 1, 45)
+            const res = await promise
+            let list = res.list ?? []
+            if (queryTitle) list = list.filter((item) => normalizeTitle(item.name ?? '', item.singer) !== queryTitle)
+            return list.filter(isUsableOnlineSong)
+          })(),
+          SEARCH_TASK_WAIT,
+          [] as AnyListen.Music.MusicInfoOnline[]
+        ).then((list) => {
+          finished++
+          if (done) return
+          taskResults[qi]?.push(...list)
+          if (list.length && !query.isTag) {
+            searchQueryCache.set(query.text, { at: Date.now(), list: [...(taskResults[qi] ?? [])] })
+          }
+          // 等所有查询都返回再汇总（或到 8 秒上限兜底）：提前在第一条查询凑够 24 条就结束时，
+          // 慢一点的其余查询结果会被整个丢弃，只剩一个歌手的歌，队列直接退化成 1-2 首
+          if (finished >= totalTasks) finish()
+        })
+      }
+    })
+    if (finished >= totalTasks) finish()
   })
 }
 
+const POOL_MAX_PER_SINGER = 4
+const POOL_MAX_PER_TITLE = 4
 const collectOnlineCandidates = (
   results: AnyListen.Music.MusicInfoOnline[],
-  data: RadioData
-): { songs: AnyListen.Music.MusicInfo[]; rareSongs: AnyListen.Music.MusicInfo[] } => {
+  data: RadioData,
+  reliableOnly = true
+): { songs: AnyListen.Music.MusicInfo[]; rareSongs: AnyListen.Music.MusicInfo[]; drops: Record<string, number> } => {
   const songs: AnyListen.Music.MusicInfo[] = []
   const rareSongs: AnyListen.Music.MusicInfo[] = []
+  const drops: Record<string, number> = { platform: 0, recent: 0, local: 0, ban: 0, cap: 0, noTitle: 0 }
   const seen = new Set<string>()
+  const poolSingerCounts = new Map<string, number>()
+  const poolTitleCounts = new Map<string, number>()
   for (const item of results) {
     if (!item?.name) continue
+    if (reliableOnly) {
+      // 按平台健康度自适应过滤：最近总失败/取不了链的平台先不进电台队列
+      const platform = getSongPlatform(item)
+      if (platform && !isPlatformAccepted(platform)) {
+        drops.platform!++
+        continue
+      }
+    }
+    // 近期已听保护：24 小时内听过的歌不再进电台
+    if (isRecentlyPlayed(item)) {
+      drops.recent!++
+      continue
+    }
     for (const part of splitSingers(item.singer ?? '')) {
       const name = part.trim()
       if (name) sessionOnlineSingers.add(name)
     }
     const title = normalizeTitle(item.name, item.singer)
-    if (!title) continue
+    if (!title) {
+      drops.noTitle!++
+      continue
+    }
     const key = `${title}::${normalizeSingerKey(item.singer ?? '')}`
     // 本地曲库已有的歌（含被禁的）不再重复出现在线版本
-    if (seen.has(key) || data.localKeys.has(key)) continue
+    if (seen.has(key) || data.localKeys.has(key)) {
+      drops.local!++
+      continue
+    }
     seen.add(key)
     const kind = classifySong(title, item.singer ?? '', data.exclusions)
-    if (kind === 'ban') continue
+    if (kind === 'ban') {
+      drops.ban!++
+      continue
+    }
+    // 候选池预修剪：单歌手、单歌名在池子里最多各留 3 首，防止某歌手/某歌名的搜索结果淹没其他歌
+    const singerKeys = splitSingers(item.singer ?? '').map(canonicalSingerTag).filter(Boolean)
+    if ((poolTitleCounts.get(title) ?? 0) >= POOL_MAX_PER_TITLE || singerKeys.some((k) => (poolSingerCounts.get(k) ?? 0) >= POOL_MAX_PER_SINGER)) {
+      drops.cap!++
+      continue
+    }
+    poolTitleCounts.set(title, (poolTitleCounts.get(title) ?? 0) + 1)
+    for (const k of singerKeys) poolSingerCounts.set(k, (poolSingerCounts.get(k) ?? 0) + 1)
     if (kind === 'rare') rareSongs.push(item)
     else songs.push(item)
   }
-  return { songs, rareSongs }
+  return { songs, rareSongs, drops }
+}
+
+// 心动模式硬性去噪：现场/翻唱/remix/剪辑片段等一律不要
+const HEARTBEAT_JUNK_RXP =
+  /\blive\b|現場|现场|演唱会|翻唱|cover|remix|\bdj\b|nightcore|slowed|sped\s*up|加速版|降速|片段|试听|剪辑|高能|来电|铃声|伴奏|纯音乐|instrumental|karaoke|串烧|鬼畜|mashup|reverb|0\.8x|1\.2x/i
+// 心动模式剔除「太像」的：同歌手 / 同专辑 / 同曲名翻唱版本（支持多线索），
+// 同时做语种保护（英文线索不会混进中文歌）与片段/垃圾版过滤
+const filterHeartbeatCandidates = (
+  cands: { songs: AnyListen.Music.MusicInfo[]; rareSongs: AnyListen.Music.MusicInfo[] },
+  heartbeatClues: AnyListen.Music.MusicInfo[] | null,
+  data?: RadioData,
+  queryStyle?: string
+) => {
+  if (!heartbeatClues || !heartbeatClues.length) return cands
+  const profiles = heartbeatClues.map((clue) =>
+    getClueProfile(clue, data?.folderMap ?? new Map<string, string>(), data?.allSongs ?? [clue])
+  )
+  const clueLangs = new Set(profiles.map((p) => p.lang).filter((lang) => lang !== 'unknown'))
+  const styleHint = queryStyle && queryStyle !== 'heartbeat' && queryStyle !== 'taste' ? queryStyle : undefined
+  const langAllowed = (song: AnyListen.Music.MusicInfo) => {
+    if (!clueLangs.size) return true
+    const candLang = getSongLang(song, styleHint)
+    if (candLang === 'unknown') return true
+    if (candLang === 'zh' || candLang === 'yue') return clueLangs.has('zh') || clueLangs.has('yue')
+    return clueLangs.has(candLang)
+  }
+  const clueInfos = profiles.map((p) => ({
+    title: normalizeTitle(p.song.name ?? '', p.song.singer ?? ''),
+    album: normalizeTag(p.song.meta?.albumName),
+    singers: splitSingers(p.song.singer ?? '').map(normalizeTag).filter(Boolean),
+  }))
+  const isTooClose = (song: AnyListen.Music.MusicInfo) => {
+    if (HEARTBEAT_JUNK_RXP.test(`${song.name ?? ''} ${song.singer ?? ''}`)) return true
+    const interval = parseIntervalSeconds((song as { interval?: string }).interval)
+    if (interval != null && interval < MIN_RADIO_INTERVAL_SECONDS) return true
+    const singers = splitSingers(song.singer ?? '').map(normalizeTag)
+    const title = normalizeTitle(song.name ?? '', song.singer)
+    const album = normalizeTag(song.meta.albumName)
+    return clueInfos.some((clue) => {
+      if (clue.singers.length && singers.some((s) => clue.singers.some((c) => s === c || s.includes(c) || c.includes(s)))) {
+        return true
+      }
+      if (clue.title && isSameTitleNorm(title, clue.title)) return true
+      if (clue.album && album && album === clue.album) return true
+      return false
+    })
+  }
+  return {
+    songs: cands.songs.filter((song) => !isTooClose(song) && langAllowed(song)),
+    rareSongs: [],
+  }
+}
+
+// 按查询分路收集候选：每条搜索流一个池（用于交错混排风格）
+interface StreamPool {
+  style: string
+  songs: AnyListen.Music.MusicInfo[]
+}
+const collectStreamPools = (
+  queryResults: RadioQueryResult[],
+  data: RadioData,
+  heartbeatClues: AnyListen.Music.MusicInfo[] | null,
+  reliableOnly = true
+): StreamPool[] => {
+  const streams: StreamPool[] = []
+  const seenKeys = new Set<string>()
+  for (const { query, list } of queryResults) {
+    if (!list.length) continue
+    const onlineCands = collectOnlineCandidates(list, data, reliableOnly)
+    const cands = filterHeartbeatCandidates(onlineCands, heartbeatClues, data, query.style)
+    if (heartbeatClues) {
+      console.log(
+        '[radio] hb stream ' +
+          JSON.stringify({
+            q: query.text,
+            style: query.style ?? 'other',
+            raw: list.length,
+            online: onlineCands.songs.length,
+            kept: cands.songs.length,
+            drops: onlineCands.drops,
+          })
+      )
+    }
+    const songs = cands.songs.filter((song) => {
+      const key = `${normalizeTitle(song.name ?? '', song.singer)}::${normalizeSingerKey(song.singer ?? '')}`
+      if (seenKeys.has(key)) return false
+      seenKeys.add(key)
+      return true
+    })
+    if (songs.length) {
+      const style = query.style ?? 'other'
+      for (const song of songs) setSongStyle(song, style)
+      streams.push({ style, songs })
+    }
+  }
+  return streams
+}
+
+// 加权随机排序（不设上限）：权重越高越可能靠前
+const weightShuffleOrder = <T extends AnyListen.Music.MusicInfo>(songs: T[], weights: number[]): T[] =>
+  songs
+    .map((song, idx) => ({
+      song,
+      key: Math.pow(Math.random(), 1 / Math.max(weights[idx] ?? 0.001, 0.001)),
+    }))
+    .sort((a, b) => b.key - a.key)
+    .map((entry) => entry.song)
+
+// 多路交错：每轮按随机顺序从每条流各取 1 首，保证风格/歌手交替出现
+const interleaveOrderedStreams = (streams: AnyListen.Music.MusicInfo[][]): AnyListen.Music.MusicInfo[] => {
+  const lists = streams.filter((list) => list.length).map((list) => [...list])
+  const result: AnyListen.Music.MusicInfo[] = []
+  while (lists.length) {
+    const order = lists.map((_, idx) => idx)
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[order[i], order[j]] = [order[j], order[i]]
+    }
+    for (const idx of order) {
+      const list = lists[idx]
+      if (list?.length) result.push(list.shift()!)
+    }
+    for (let i = lists.length - 1; i >= 0; i--) {
+      if (!lists[i]!.length) lists.splice(i, 1)
+    }
+  }
+  return result
+}
+
+// 队列规则：同歌手最多 2 首且之间至少隔 5 首；同歌名（含翻唱版本）最多 1 首
+const QUEUE_CAPS = { maxPerSinger: 2, maxPerTitle: 1, minSingerGap: 5 }
+interface QueueTracker {
+  titles: Set<string>
+  singerCount: Map<string, number>
+  singerLastIdx: Map<string, number>
+  nextIdx: number
+}
+const singerKeysOf = (song: AnyListen.Music.MusicInfo) =>
+  splitSingers(song.singer ?? '').map(canonicalSingerTag).filter(Boolean)
+const acceptIntoTracker = (tracker: QueueTracker, song: AnyListen.Music.MusicInfo, idx: number) => {
+  tracker.titles.add(normalizeTitle(song.name ?? '', song.singer))
+  for (const key of singerKeysOf(song)) {
+    tracker.singerCount.set(key, (tracker.singerCount.get(key) ?? 0) + 1)
+    tracker.singerLastIdx.set(key, idx)
+  }
+}
+const createQueueTracker = (initPlaylist?: AnyListen.Player.PlayMusicInfo[]): QueueTracker => {
+  const tracker: QueueTracker = { titles: new Set(), singerCount: new Map(), singerLastIdx: new Map(), nextIdx: 0 }
+  if (initPlaylist) {
+    for (const item of initPlaylist) {
+      if (item.playLater) continue
+      acceptIntoTracker(tracker, item.musicInfo, tracker.nextIdx)
+      tracker.nextIdx++
+    }
+  }
+  return tracker
+}
+const trackerAllows = (tracker: QueueTracker, song: AnyListen.Music.MusicInfo, idx: number): boolean => {
+  const title = normalizeTitle(song.name ?? '', song.singer)
+  if (tracker.titles.has(title)) return false
+  for (const key of singerKeysOf(song)) {
+    if ((tracker.singerCount.get(key) ?? 0) >= QUEUE_CAPS.maxPerSinger) return false
+    const last = tracker.singerLastIdx.get(key)
+    if (last != null && idx - last <= QUEUE_CAPS.minSingerGap) return false
+  }
+  return true
+}
+// 宽松规则（候选池太小、严格规则凑不满队列时兜底）：同歌手最多 3 首、不能连排；同歌名仍只留 1 首
+const LOOSE_QUEUE_CAPS = { maxPerSinger: 3, maxGapSkipped: 1 }
+const trackerAllowsLoose = (tracker: QueueTracker, song: AnyListen.Music.MusicInfo, idx: number): boolean => {
+  const title = normalizeTitle(song.name ?? '', song.singer)
+  if (tracker.titles.has(title)) return false
+  for (const key of singerKeysOf(song)) {
+    if ((tracker.singerCount.get(key) ?? 0) >= LOOSE_QUEUE_CAPS.maxPerSinger) return false
+    const last = tracker.singerLastIdx.get(key)
+    if (last != null && idx - last <= LOOSE_QUEUE_CAPS.maxGapSkipped) return false
+  }
+  return true
+}
+// 队列尾部追加串行化：回填 / 补给 / 探索是并发跑的，各自用旧快照算 tracker 会互相踩踏，
+// 导致同一个歌手的歌被多个批次同时追加到队尾；这里加锁并在锁内按最新队列重新过一遍规则
+let radioAppendChain: Promise<void> = Promise.resolve()
+const withRadioAppendLock = (task: () => Promise<void>): Promise<void> => {
+  const run = radioAppendChain.then(task, task)
+  radioAppendChain = run.catch(() => {})
+  return run
+}
+const filterAppendable = (songs: AnyListen.Music.MusicInfo[]): AnyListen.Music.MusicInfo[] => {
+  const tracker = createQueueTracker(playerState.playList)
+  const accepted: AnyListen.Music.MusicInfo[] = []
+  const rejected: AnyListen.Music.MusicInfo[] = []
+  for (const song of songs) {
+    if (!trackerAllows(tracker, song, tracker.nextIdx)) {
+      rejected.push(song)
+      continue
+    }
+    acceptIntoTracker(tracker, song, tracker.nextIdx)
+    tracker.nextIdx++
+    accepted.push(song)
+  }
+  // 严格规则没吃下的用宽松规则补位，避免候选少时整批被丢光
+  for (const song of rejected) {
+    if (!trackerAllowsLoose(tracker, song, tracker.nextIdx)) continue
+    acceptIntoTracker(tracker, song, tracker.nextIdx)
+    tracker.nextIdx++
+    accepted.push(song)
+  }
+  return accepted
 }
 
 interface RadioBatch {
   queue: AnyListen.Music.MusicInfo[]
   data: RadioData
   usedKeys: Set<string>
+  /** 剩余候选（按交错顺序），播放开始后在后台继续预检补进队列 */
+  remaining?: AnyListen.Music.MusicInfo[]
 }
 
 const appendExplorationSongs = async (
   listId: string,
   data: RadioData,
-  usedKeys: Set<string>,
+  _usedKeys: Set<string>,
   probeCount: number
 ): Promise<void> => {
   if (probeCount <= 0) return
   try {
-    const hotKeywords = await getRandomHotKeywords()
-    if (!hotKeywords.length) return
-    const results = await searchOnlineSongs(pickRandom(hotKeywords, 1).map((text) => ({ text })))
+    const exploreArtist = pickExploreArtistFrom(OTHER_EXPLORE_ARTISTS)
+    if (!exploreArtist) return
+    rememberQuerySinger(exploreArtist)
+    const results = await searchOnlineSongs([{ text: exploreArtist }])
     if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
-    const cands = collectOnlineCandidates(results, data).songs
+    const cands = collectOnlineCandidates(results[0]?.list ?? [], data).songs
+    for (const song of cands) setSongStyle(song, 'other')
+    const tracker = createQueueTracker(playerState.playList)
     const batch: AnyListen.Music.MusicInfo[] = []
+    const ruleRejected: AnyListen.Music.MusicInfo[] = []
     for (const song of cands) {
       if (batch.length >= probeCount) break
-      const key = `${normalizeTitle(song.name ?? '', song.singer)}::${normalizeSingerKey(song.singer ?? '')}`
-      if (usedKeys.has(key)) continue
-      usedKeys.add(key)
+      if (!trackerAllows(tracker, song, tracker.nextIdx)) {
+        ruleRejected.push(song)
+        continue
+      }
+      if (!(await preflightMusicUrl(song))) continue
+      acceptIntoTracker(tracker, song, tracker.nextIdx)
+      tracker.nextIdx++
       batch.push(song)
     }
+    if (batch.length < probeCount && ruleRejected.length) {
+      for (const song of ruleRejected) {
+        if (batch.length >= probeCount) break
+        if (!trackerAllowsLoose(tracker, song, tracker.nextIdx)) continue
+        if (!(await preflightMusicUrl(song))) continue
+        acceptIntoTracker(tracker, song, tracker.nextIdx)
+        tracker.nextIdx++
+        batch.push(song)
+      }
+    }
     if (!batch.length) return
-    const newItems = createPlayMusicInfoList({
-      musicInfos: batch,
-      listId,
-      source: playerState.playInfo.source,
-      playLater: false,
+    await withRadioAppendLock(async () => {
+      if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
+      const finalBatch = filterAppendable(batch)
+      if (!finalBatch.length) return
+      const newItems = createPlayMusicInfoList({
+        musicInfos: finalBatch,
+        listId,
+        source: playerState.playInfo.source,
+        playLater: false,
+      })
+      await addPlayListMusic({ musics: newItems, pos: playerState.playList.length })
+      for (const song of finalBatch) radioState.reasons[song.id] = { kind: 'explore' }
+      console.log(`[radio] explore appended ${finalBatch.length}`)
     })
-    await addPlayListMusic({ musics: newItems, pos: playerState.playList.length })
-    for (const song of batch) radioState.reasons[song.id] = { kind: 'explore' }
-    console.log(`[radio] explore appended ${batch.length}`)
   } catch (err) {
     console.warn('[radio] exploration failed', err)
   }
 }
 
-const buildRadioQueue = async (seed?: AnyListen.Music.MusicInfo | null): Promise<RadioBatch> => {
-  await loadSoftSignals(true)
-  const data = await collectRadioData()
-  const queries = await buildSearchQueries(data, seed ?? null)
-  const onlineResults = await searchOnlineSongs(queries)
-  const online = collectOnlineCandidates(onlineResults, data)
+// 进电台队列前的逐首预检：能拿到可用播放链接的歌才入队，避免播到一半才发现连接失败被换掉
+// 实际拉一下音频流（Range 0-1 字节探测），确认链接真的能出声而不只是「解析出了个 URL」，
+// 顺带从 Content-Range / Content-Length 读总字节数，做片段时长的第二道校验
+interface StreamCheck {
+  ok: boolean
+  bytes: number | null
+}
+// 双保险时长校验：小于该体积的音频按片段处理（约 1 分钟低码率 / 更短的片段）
+const MIN_AUDIO_BYTES = 800_000
+const STREAM_PROBE_CHUNK = 16384
+const STREAM_PROBE_MIN_BYTES = 4096
+interface StreamProbeResult {
+  ok: boolean
+  total: number | null
+}
+// 真正读取一小段音频流：只拿到响应头不算通过（很多坏链会 200 后正文卡死/秒断，播到一半才卡几秒然后被跳过）
+const probeStreamRange = async (finalUrl: string, range: string, timeoutMs: number): Promise<StreamProbeResult> => {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(finalUrl, { headers: { Range: range }, signal: controller.signal })
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+    let total: number | null = null
+    const rangeTotal = res.headers.get('content-range')?.match(/\/(\d+)\s*$/)
+    if (rangeTotal) {
+      const parsed = parseInt(rangeTotal[1]!, 10)
+      if (!Number.isNaN(parsed)) total = parsed
+    } else if (res.status === 200) {
+      const len = parseInt(res.headers.get('content-length') ?? '', 10)
+      if (!Number.isNaN(len)) total = len
+    }
+    const statusOk =
+      (res.status === 200 || res.status === 206) && !contentType.includes('json') && !contentType.startsWith('text/')
+    if (!statusOk) {
+      void res.body?.cancel?.().catch(() => {})
+      return { ok: false, total }
+    }
+    // 期望收到的字节数：小范围抽检（如中段 1KB）按请求量算门槛，不能统一按 4KB 判否则中段探测永远失败
+    const rangeMatch = range.match(/bytes=(\d+)-(\d+)/)
+    const requested = rangeMatch ? parseInt(rangeMatch[2]!, 10) - parseInt(rangeMatch[1]!, 10) + 1 : STREAM_PROBE_CHUNK
+    const minBytes = Math.min(STREAM_PROBE_MIN_BYTES, requested > 0 ? requested : STREAM_PROBE_MIN_BYTES)
+    let received = 0
+    const reader = res.body?.getReader()
+    if (reader) {
+      try {
+        while (received < STREAM_PROBE_CHUNK) {
+          const { done, value } = await reader.read()
+          if (done) break
+          received += value?.byteLength ?? 0
+        }
+      } catch {
+        // 读取过程被中断按失败处理
+      }
+      void reader.cancel().catch(() => {})
+    } else {
+      try {
+        received = (await res.arrayBuffer()).byteLength
+      } catch {}
+    }
+    return { ok: received >= minBytes, total }
+  } catch {
+    return { ok: false, total: null }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+const verifyStreamable = async (url: string): Promise<StreamCheck> => {
+  try {
+    const finalUrl = buildUrl(url, settingState.setting['network.proxyAllResources'], appState.proxyServerHost)
+    const first = await probeStreamRange(finalUrl, `bytes=0-${STREAM_PROBE_CHUNK - 1}`, 6000)
+    if (!first.ok) return { ok: false, bytes: null }
+    // 总大小已知且足够长时再抽测中段：剔除只能开头、后半段是死链/卡死的音源
+    if (first.total != null && first.total > 300_000) {
+      const midStart = Math.floor(first.total * 0.5)
+      const mid = await probeStreamRange(finalUrl, `bytes=${midStart}-${midStart + 1023}`, 4500)
+      if (!mid.ok) return { ok: false, bytes: first.total }
+    }
+    return { ok: true, bytes: first.total }
+  } catch {
+    return { ok: false, bytes: null }
+  }
+}
+// 预检单曲最长等 10 秒（慢/挂的源没耐心等，直接换下一首候选）
+const PREFLIGHT_RESOLVE_TIMEOUT = 8_000
+const withResolveTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('preflight timeout')), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (err) => {
+        clearTimeout(timer)
+        reject(err)
+      }
+    )
+  })
+// 预检取链并发限流：一次性并发太多会让源插件超时被重置（插件「xx」调用超时），
+// 反而导致取链失败/卡顿；这里全局限制同时进行的取链请求数
+let preflightResolving = 0
+const preflightResolveQueue: Array<() => void> = []
+const PREFLIGHT_RESOLVE_CONCURRENCY = 2
+const runPreflightResolve = async (task: () => Promise<{ url: string }>): Promise<{ url: string }> => {
+  if (preflightResolving >= PREFLIGHT_RESOLVE_CONCURRENCY) {
+    await new Promise<void>((resolve) => preflightResolveQueue.push(resolve))
+  }
+  preflightResolving++
+  try {
+    return await task()
+  } finally {
+    preflightResolving--
+    const next = preflightResolveQueue.shift()
+    if (next) next()
+  }
+}
+// 预检结果缓存 30 分钟：同一首歌不用反复测
+const PREFLIGHT_CACHE_KEY = 'radioPreflightCache2'
+const PREFLIGHT_CACHE_TTL = 30 * 60 * 1000
+let preflightCache: Record<string, { ok: boolean; at: number }> = (() => {
+  try {
+    const raw = localStorage.getItem(PREFLIGHT_CACHE_KEY)
+    const data = raw ? (JSON.parse(raw) as Record<string, { ok: boolean; at: number }>) : {}
+    return data && typeof data === 'object' ? data : {}
+  } catch {
+    return {}
+  }
+})()
+const savePreflightCache = () => {
+  const now = Date.now()
+  const entries = Object.entries(preflightCache)
+    .filter(([, entry]) => now - entry.at < PREFLIGHT_CACHE_TTL)
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, 600)
+  preflightCache = Object.fromEntries(entries)
+  try {
+    localStorage.setItem(PREFLIGHT_CACHE_KEY, JSON.stringify(preflightCache))
+  } catch {}
+}
+// 预检结果上云共享（跨设备复用）：loader 扩展配置 key radioPreflightCloud
+const PREFLIGHT_CLOUD_KEY = 'radioPreflightCloud2'
+let preflightCloudLoaded = false
+let preflightCloudLoading: Promise<void> | null = null
+const loadPreflightCloud = (): Promise<void> => {
+  if (preflightCloudLoaded) return Promise.resolve()
+  if (preflightCloudLoading) return preflightCloudLoading
+  preflightCloudLoading = (async () => {
+    try {
+      const cfg = (await getExtensionConfigValues('musicfree-source-loader', [PREFLIGHT_CLOUD_KEY])) as Record<string, unknown>
+      const cloud = cfg[PREFLIGHT_CLOUD_KEY] as Record<string, { ok?: unknown; at?: unknown }> | undefined
+      if (cloud && typeof cloud === 'object') {
+        let merged = 0
+        for (const [id, entry] of Object.entries(cloud)) {
+          if (!entry || typeof entry.ok !== 'boolean' || typeof entry.at !== 'number') continue
+          const local = preflightCache[id]
+          if (!local || entry.at > local.at) {
+            preflightCache[id] = { ok: entry.ok, at: entry.at }
+            merged++
+          }
+        }
+        if (merged) savePreflightCache()
+      }
+    } catch {}
+    preflightCloudLoaded = true
+    preflightCloudLoading = null
+  })()
+  return preflightCloudLoading
+}
+let lastPreflightCloudPush = 0
+let preflightPushTimer: number | null = null
+const pushPreflightCloud = () => {
+  // 延迟 2.5 秒再写云端（避开开播瞬间的 IPC 队列）
+  if (preflightPushTimer != null) return
+  preflightPushTimer = window.setTimeout(() => {
+    preflightPushTimer = null
+    if (Date.now() - lastPreflightCloudPush < 60_000) return
+    lastPreflightCloudPush = Date.now()
+    const now = Date.now()
+    const entries = Object.entries(preflightCache)
+      .filter(([, entry]) => now - entry.at < PREFLIGHT_CACHE_TTL)
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, 400)
+    void updateExtensionSettings('musicfree-source-loader', { [PREFLIGHT_CLOUD_KEY]: Object.fromEntries(entries) }).catch(() => {})
+  }, 2500)
+}
+const inflightPreflight = new Map<string, Promise<boolean>>()
+const preflightMusicUrl = (song: AnyListen.Music.MusicInfo): Promise<boolean> => {
+  const cacheKey = song.id
+  const cached = preflightCache[cacheKey]
+  if (cached && Date.now() - cached.at < PREFLIGHT_CACHE_TTL) return Promise.resolve(cached.ok)
+  const inflight = inflightPreflight.get(cacheKey)
+  if (inflight) return inflight
+  const task = (async () => {
+    const platform = getSongPlatform(song)
+    let ok = false
+    try {
+      const { url } = await runPreflightResolve(() =>
+        withResolveTimeout(getMusicUrl({ musicInfo: song }), PREFLIGHT_RESOLVE_TIMEOUT)
+      )
+      if (!url) {
+        recordPlatformResult(platform, false)
+      } else {
+        const check = await verifyStreamable(url)
+        ok = check.ok && (check.bytes == null || check.bytes >= MIN_AUDIO_BYTES)
+        recordPlatformResult(platform, ok)
+      }
+    } catch {
+      recordPlatformResult(platform, false)
+    }
+    preflightCache[cacheKey] = { ok, at: Date.now() }
+    savePreflightCache()
+    return ok
+  })()
+  inflightPreflight.set(cacheKey, task)
+  void task.finally(() => {
+    inflightPreflight.delete(cacheKey)
+  })
+  return task
+}
+/** 按顺序并发（每批 16 首）预检取链，取到 want 首可用的为止；尽量保持同歌手/同歌名不重复 */
+interface PreflightOutcome {
+  accepted: AnyListen.Music.MusicInfo[]
+  consumed: number
+}
+/** 按顺序并发（每批 16 首）预检取链+流探测，取到 want 首可用的为止；按 tracker 规则收歌（不满足规则直接跳过，宁少不浑） */
+const preflightPlayableBatch = async (
+  ordered: AnyListen.Music.MusicInfo[],
+  want: number,
+  tracker: QueueTracker
+): Promise<PreflightOutcome> => {
+  const accepted: AnyListen.Music.MusicInfo[] = []
+  const ruleRejected: AnyListen.Music.MusicInfo[] = []
+  // 滑动窗口预检：谁先出结果先看谁，凑够 want 首立即返回，不再等慢歌/整批 Promise.all
+  const MAX_INFLIGHT = 4
+  let nextStart = 0
+  let consumed = 0
+  const inFlight: Array<{ idx: number; promise: Promise<{ idx: number; ok: boolean }> }> = []
+  const pump = () => {
+    while (inFlight.length < MAX_INFLIGHT && nextStart < ordered.length) {
+      const idx = nextStart++
+      inFlight.push({ idx, promise: preflightMusicUrl(ordered[idx]!).then((ok) => ({ idx, ok })) })
+    }
+  }
+  pump()
+  while (inFlight.length && accepted.length < want) {
+    const { idx, ok } = await Promise.race(inFlight.map((entry) => entry.promise))
+    const pos = inFlight.findIndex((entry) => entry.idx === idx)
+    if (pos >= 0) inFlight.splice(pos, 1)
+    consumed = Math.max(consumed, idx + 1)
+    pump()
+    if (!ok) continue
+    const song = ordered[idx]!
+    if (!trackerAllows(tracker, song, tracker.nextIdx)) {
+      ruleRejected.push(song)
+      continue
+    }
+    accepted.push(song)
+    acceptIntoTracker(tracker, song, tracker.nextIdx)
+    tracker.nextIdx++
+  }
+  // 候选池太小（严格规则凑不满 want）时，用宽松规则从「可播但被规则拒掉」的歌里补位
+  if (accepted.length < want && ruleRejected.length) {
+    for (const song of ruleRejected) {
+      if (accepted.length >= want) break
+      if (!trackerAllowsLoose(tracker, song, tracker.nextIdx)) continue
+      acceptIntoTracker(tracker, song, tracker.nextIdx)
+      tracker.nextIdx++
+      accepted.push(song)
+    }
+  }
+  console.log('[radio] preflight done', {
+    want,
+    accepted: accepted.length,
+    rejected: ruleRejected.length,
+    checked: consumed,
+    total: ordered.length,
+  })
+  pushPreflightCloud()
+  return { accepted, consumed: Math.min(Math.max(consumed, 0), ordered.length) }
+}
+/** 快速预检（快速通道用）：小批并发开测，谁先通过谁先入批（不等慢的），凑够 want 首立即返回；整批最多等 4.5 秒 */
+const preflightFastBatch = async (
+  ordered: AnyListen.Music.MusicInfo[],
+  want: number,
+  tracker: QueueTracker
+): Promise<{ accepted: AnyListen.Music.MusicInfo[]; remaining: AnyListen.Music.MusicInfo[] }> => {
+  const accepted: AnyListen.Music.MusicInfo[] = []
+  const acceptedIds = new Set<string>()
+  const CHUNK = 4
+  for (let i = 0; i < ordered.length && accepted.length < want; i += CHUNK) {
+    const chunk = ordered.slice(i, i + CHUNK)
+    await new Promise<void>((resolve) => {
+      let finished = false
+      const finish = () => {
+        if (finished) return
+        finished = true
+        resolve()
+      }
+      const timer = setTimeout(finish, 2500)
+      void Promise.all(
+        chunk.map(async (song) => {
+          const ok = await preflightMusicUrl(song)
+          if (finished || !ok) return
+          if (acceptedIds.has(song.id)) return
+          if (!trackerAllows(tracker, song, tracker.nextIdx)) return
+          acceptIntoTracker(tracker, song, tracker.nextIdx)
+          tracker.nextIdx++
+          accepted.push(song)
+          acceptedIds.add(song.id)
+          if (accepted.length >= want) {
+            clearTimeout(timer)
+            finish()
+          }
+        })
+      ).then(() => {
+        clearTimeout(timer)
+        finish()
+      })
+    })
+    // 快速通道不贪多：拿到至少 1 首就够开播（剩下的交给后台补），不再等下一批
+    if (accepted.length >= 1) break
+  }
+  pushPreflightCloud()
+  const remaining = ordered.filter((song) => !acceptedIds.has(song.id))
+  return { accepted, remaining }
+}
 
+const warmPoolPreflight = async (songs: AnyListen.Music.MusicInfo[]): Promise<void> => {
+  for (let i = 0; i < songs.length; i += 4) {
+    await Promise.all(songs.slice(i, i + 4).map((song) => preflightMusicUrl(song).catch(() => false)))
+  }
+  pushPreflightCloud()
+}
+
+const refreshCandidatePoolInBackground = async (data: RadioData): Promise<void> => {
+  try {
+    if (radioState.heartbeat) return
+    const queries = await buildSearchQueries(data, null)
+    const queryResults = await searchOnlineSongs(queries)
+    const streams = collectStreamPools(queryResults, data, null)
+    if (!streams.length) return
+    const ordered = interleaveOrderedStreams(
+      streams
+        .map((pool) => weightShuffleOrder(pool.songs, buildWeights(pool.songs, radioState.mode, data, undefined, [])))
+        .filter((list) => list.length)
+    )
+    if (!ordered.length) return
+    const diversified = mmrOrder(ordered, { lambda: getAdaptiveMmrLambda() })
+    saveCandidatePool(diversified)
+    console.log('[radio] pool refreshed in background', diversified.length)
+    // 后台预检池子前 16 首并回写预检缓存（下次进电台快速通道可直接命中）
+    void warmPoolPreflight(diversified.slice(0, 16))
+  } catch (err) {
+    console.warn('[radio] pool refresh failed', err)
+  }
+}
+
+// 开播后空闲补齐曲库数据缓存 + 刷新候选池（放到播放稳定后，避免和开播的 DB 写入抢 DB worker）
+const refreshRadioDataAfterPlayback = async (): Promise<void> => {
+  try {
+    if (!radioState.active) return
+    await Promise.all([loadSoftSignals(true), collectRadioDataCached()])
+    if (!radioState.active) return
+    const fullData = await collectRadioDataCached()
+    void refreshCandidatePoolInBackground(fullData)
+  } catch {}
+}
+
+const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | null): Promise<RadioBatch> => {
+  const t0 = Date.now()
+  const clues = heartbeatClues && heartbeatClues.length ? heartbeatClues : null
+  setHeartbeatLearningContext(clues ? heartbeatContextKey(clues) : '')
   radioState.reasons = {}
   const reasons = radioState.reasons
-  const queue: AnyListen.Music.MusicInfo[] = []
-  if (seed) queue.push(seed)
-
-  // 全网歌曲：个人模式按偏好与种子相似度加权，随机模式直接随机
-  queue.push(...diverseWeightedOrder(online.songs, buildWeights(online.songs, radioState.mode, seed ?? null, data, reasons)))
-
-  // 本地曲库里未收藏、不在下载列表内的歌
-  const localRest = data.songs.filter((m) => m.id !== seed?.id)
-  queue.push(...diverseWeightedOrder(localRest, buildWeights(localRest, radioState.mode, seed ?? null, data, reasons)))
-
-  const rareSeen = new Set<string>()
-  const rarePool = [...data.rareSongs, ...online.rareSongs].filter((m) => {
-    if (m.id === seed?.id) return false
-    const key = `${normalizeTitle(m.name ?? '', m.singer)}::${normalizeSingerKey(m.singer ?? '')}`
-    if (rareSeen.has(key)) return false
-    rareSeen.add(key)
-    return true
-  })
-  if (rarePool.length) {
-    if (!queue.length) {
-      // 只剩同歌名不同歌手的版本时正常轮播，避免电台完全没歌可播
-      queue.push(...diverseWeightedOrder(rarePool, buildWeights(rarePool, radioState.mode, seed ?? null, data, reasons)))
-    } else if (Math.random() < RARE_SONG_CHANCE) {
-      const picked = pickWeightedSong(rarePool, buildWeights(rarePool, radioState.mode, seed ?? null, data, reasons))
-      if (picked) {
-        const insertIndex = 1 + Math.floor(Math.random() * queue.length)
-        queue.splice(insertIndex, 0, picked)
+  const keyOf = (song: AnyListen.Music.MusicInfo) =>
+    `${normalizeTitle(song.name ?? '', song.singer)}::${normalizeSingerKey(song.singer ?? '')}`
+  // 预检云缓存先到先用（最多等 250ms，不等满）
+  await Promise.race([
+    loadPreflightCloud().catch(() => {}),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, 250)
+    }),
+  ])
+  // 超快通道（非心动模式）：本地候选池足够 → 不等曲库/探源/搜索，直接用池子并发预检出一批可播的歌（秒开），
+  // 曲库数据、探源、反馈上云、搜索全部放后台补齐
+  if (!clues) {
+    const localPool = loadLocalCandidatePool(32)
+    if (localPool.length >= 6) {
+      const seen = new Set<string>()
+      const poolSongs: AnyListen.Music.MusicInfo[] = []
+      for (const song of localPool) {
+        const key = keyOf(song)
+        if (seen.has(key)) continue
+        seen.add(key)
+        poolSongs.push(song)
+        if (poolSongs.length >= 24) break
+      }
+      if (poolSongs.length >= 6) {
+        const fastData = radioDataCache?.data ?? EMPTY_RADIO_DATA
+        const poolStreams = new Map<string, AnyListen.Music.MusicInfo[]>()
+        for (const song of poolSongs) {
+          const style = getSongStyle(song) || 'other'
+          const list = poolStreams.get(style)
+          if (list) list.push(song)
+          else poolStreams.set(style, [song])
+        }
+        const poolOrdered = Array.from(poolStreams.values())
+          .map((list) => weightShuffleOrder(list, buildWeights(list, radioState.mode, fastData, reasons, [])))
+          .filter((list) => list.length)
+        const diversifiedPool = mmrOrder(interleaveOrderedStreams(poolOrdered), { lambda: getAdaptiveMmrLambda() })
+        // 预检顺序：已知可播（预检缓存 ok）优先，其次快的平台优先，慢平台靠后，保证首曲尽快拿到链接
+        const isCachedOk = (song: AnyListen.Music.MusicInfo) => {
+          const cached = preflightCache[song.id]
+          return !!cached && cached.ok && Date.now() - cached.at < PREFLIGHT_CACHE_TTL
+        }
+        const fastOrder = [...diversifiedPool].sort((a, b) => {
+          const ca = isCachedOk(a) ? 1 : 0
+          const cb = isCachedOk(b) ? 1 : 0
+          if (ca !== cb) return cb - ca
+          return getPlatformHealth(getSongPlatform(b)) - getPlatformHealth(getSongPlatform(a))
+        })
+        const trackerFast = createQueueTracker()
+        let preFast = await preflightFastBatch(fastOrder, 2, trackerFast)
+        if (!preFast.accepted.length && fastOrder.length) {
+          // 兜底：超时全没测出来时先用池子靠前且不违反歌手/歌名规则的歌开播（后台继续预检补队列）
+          const trackerFb = createQueueTracker()
+          const fb: AnyListen.Music.MusicInfo[] = []
+          for (const song of fastOrder) {
+            if (fb.length >= 2) break
+            if (!trackerAllows(trackerFb, song, trackerFb.nextIdx)) continue
+            acceptIntoTracker(trackerFb, song, trackerFb.nextIdx)
+            trackerFb.nextIdx++
+            fb.push(song)
+          }
+          const pickedIds = new Set(fb.map((song) => song.id))
+          preFast = { accepted: fb, remaining: fastOrder.filter((song) => !pickedIds.has(song.id)) }
+        }
+        if (preFast.accepted.length >= 1) {
+          console.log('[radio] fast path from candidate pool', {
+            queue: preFast.accepted.length,
+            pool: poolSongs.length,
+            t: Date.now() - t0,
+          })
+          // 后台任务（探源/反馈上云/曲库数据）统一等开播后再做，见 playRadioQueue，避免和开播抢 IPC/DB
+          const usedKeysFast = new Set(preFast.accepted.map(keyOf))
+          return { queue: preFast.accepted, data: fastData, usedKeys: usedKeysFast, remaining: preFast.remaining }
+        }
       }
     }
   }
+  // 慢路径：正常收集曲库/探源/搜索
+  const syncTask = Promise.race([
+    syncFeedbackWithCloud().catch(() => {}),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, 1000)
+    }),
+  ])
+  const preflightCloudTask = Promise.race([
+    loadPreflightCloud().catch(() => {}),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, 700)
+    }),
+  ])
+  const [, data] = await Promise.all([
+    loadSoftSignals(true),
+    collectRadioDataCached(),
+    ensureRadioSourceProbe(),
+    syncTask,
+    preflightCloudTask,
+  ])
+  const t1 = Date.now()
+  const queries = await buildSearchQueries(data, clues)
+  console.log('[radio] queries', { queries: queries.map((q) => q.text).join(' | '), tPrep: t1 - t0, tQueries: Date.now() - t1 })
+  let queryResults = await searchOnlineSongs(queries)
+  let streams = collectStreamPools(queryResults, data, clues)
+  const countStreams = () => streams.reduce((sum, pool) => sum + pool.songs.length, 0)
+  const rawCount = () => queryResults.reduce((sum, r) => sum + r.list.length, 0)
+  // 心动线索搜不到任何结果（如古典/英文曲名）时，退回常规偏好查询，保证还能生成队列
+  if (!countStreams() && clues) {
+    const fallbackQueries = await buildSearchQueries(data, null)
+    queryResults = await searchOnlineSongs(fallbackQueries)
+    streams = collectStreamPools(queryResults, data, clues)
+  }
+  // 平台过滤后没歌了（小众查询）→ 放开平台限制兜底
+  if (!countStreams() && rawCount()) {
+    streams = collectStreamPools(queryResults, data, clues, false)
+  }
+  // 最后兜底：心动过滤也放开，避免空队列
+  if (!countStreams() && rawCount()) {
+    streams = collectStreamPools(queryResults, data, null, false)
+  }
+  console.log('[radio] search done', {
+    raw: rawCount(),
+    usable: countStreams(),
+    streams: streams.length,
+    tSearch: Date.now() - t1,
+  })
+
+  // 每路内部按权重随机排序，再按路轮流交错（流行→国风→粤语→英文→…循环）保证曲风混合
+  const orderedStreams = streams
+    .map((pool) => weightShuffleOrder(pool.songs, buildWeights(pool.songs, radioState.mode, data, reasons, clues ?? [])))
+    .filter((list) => list.length)
+  const interleaved = interleaveOrderedStreams(orderedStreams)
+  if (clues) {
+    const percents: number[] = []
+    for (const pool of streams) {
+      for (const song of pool.songs) {
+        const reason = reasons[song.id]
+        if (reason?.kind === 'heartbeatMatch') percents.push(reason.num ?? 0)
+      }
+    }
+    if (percents.length) {
+      const sum = percents.reduce((a, b) => a + b, 0)
+      console.log('[radio] heartbeat match', {
+        candidates: percents.length,
+        avg: Math.round(sum / percents.length),
+        min: Math.min(...percents),
+        max: Math.max(...percents),
+        streams: streams.map((pool) => `${pool.style}:${pool.songs.length}`).join(', '),
+      })
+    }
+  }
+  // 候选预生成池（上次剩下的好候选 / 云端共享池）：非心动模式优先复用，几乎瞬时出歌
+  let combined = interleaved
+  if (!clues && interleaved.length) {
+    const pooled = await loadCandidatePool(24).catch(() => [] as AnyListen.Music.MusicInfo[])
+    if (pooled.length) {
+      const seenKeys = new Set(interleaved.map(keyOf))
+      const fresh = pooled.filter((song) => !seenKeys.has(keyOf(song)))
+      if (fresh.length) {
+        const poolStreams = new Map<string, AnyListen.Music.MusicInfo[]>()
+        for (const song of fresh) {
+          const style = getSongStyle(song) || 'other'
+          const list = poolStreams.get(style)
+          if (list) list.push(song)
+          else poolStreams.set(style, [song])
+        }
+        const poolOrdered = Array.from(poolStreams.values())
+          .map((list) => weightShuffleOrder(list, buildWeights(list, radioState.mode, data, reasons, [])))
+          .filter((list) => list.length)
+        const merged = [...interleaveOrderedStreams(poolOrdered), ...interleaved]
+        const dedup: AnyListen.Music.MusicInfo[] = []
+        const seen = new Set<string>()
+        for (const song of merged) {
+          const key = keyOf(song)
+          if (seen.has(key)) continue
+          seen.add(key)
+          dedup.push(song)
+        }
+        combined = dedup
+        console.log(`[radio] candidate pool reused ${fresh.length}`)
+      }
+    }
+  }
+  // 特征向量 MMR 多样性重排：避免同歌手 / 同流派 / 同名版本扎堆
+  const diversified = mmrOrder(combined, { lambda: getAdaptiveMmrLambda() })
+  // 已知可播（预检缓存 ok）的歌排前（稳定排序，组内顺序不变）：秒答复用，缩短凑够首批的等待
+  const isPreflightOk = (song: AnyListen.Music.MusicInfo) => {
+    const cached = preflightCache[song.id]
+    return !!cached && cached.ok && Date.now() - cached.at < PREFLIGHT_CACHE_TTL
+  }
+  const preflightOrder = diversified.some(isPreflightOk)
+    ? [...diversified].sort((a, b) => Number(isPreflightOk(b)) - Number(isPreflightOk(a)))
+    : diversified
+  // 边播边补：先预检 3 首（验证过能播）就开播，其余候选在后台继续预检补进队列，进电台等待大幅缩短
+  const INITIAL_PREFLIGHT = 3
+  const tracker = createQueueTracker()
+  const pre = await preflightPlayableBatch(preflightOrder, INITIAL_PREFLIGHT, tracker)
+  let batch = pre.accepted
+  let remaining = preflightOrder.slice(pre.consumed)
+  if (!batch.length && preflightOrder.length) {
+    // 兜底也要遵守歌手/歌名规则，避免连着同一个歌手
+    const trackerFb = createQueueTracker()
+    for (const song of preflightOrder) {
+      if (batch.length >= INITIAL_PREFLIGHT) break
+      if (!trackerAllows(trackerFb, song, trackerFb.nextIdx)) continue
+      acceptIntoTracker(trackerFb, song, trackerFb.nextIdx)
+      trackerFb.nextIdx++
+      batch.push(song)
+    }
+    const pickedIds = new Set(batch.map((song) => song.id))
+    remaining = preflightOrder.filter((song) => !pickedIds.has(song.id))
+  }
+  if (remaining.length && !clues) saveCandidatePool(remaining)
   const usedKeys = new Set(
-    queue.map((m) => `${normalizeTitle(m.name ?? '', m.singer)}::${normalizeSingerKey(m.singer ?? '')}`)
+    batch.map((m) => `${normalizeTitle(m.name ?? '', m.singer)}::${normalizeSingerKey(m.singer ?? '')}`)
   )
-  return { queue, data, usedKeys }
+  return { queue: batch, data, usedKeys, remaining }
 }
 
-const isRadioPlayStale = (buildSeq: number, startSeq: number) =>
-  buildSeq !== radioBuildSeq || !radioState.active || getListPlaySeq() !== startSeq
+const isRadioPlayStale = (buildSeq: number, startSeq: number) => {
+  const stale = buildSeq !== radioBuildSeq || !radioState.active || getListPlaySeq() !== startSeq
+  if (stale) {
+    console.log('[radio] stale abort', { buildSeq, radioBuildSeq, active: radioState.active, startSeq, seq: getListPlaySeq() })
+  }
+  return stale
+}
 
-const playRadioQueue = async (seed?: AnyListen.Music.MusicInfo | null): Promise<boolean> => {
+/** 边播边补：把剩余候选在后台继续预检并按规则补进队列（不阻塞首曲播放） */
+const fillRadioQueueBackground = async (
+  listId: string,
+  data: RadioData,
+  remainder: AnyListen.Music.MusicInfo[],
+  want: number
+): Promise<void> => {
+  if (want <= 0 || !remainder.length) return
+  try {
+    const tracker = createQueueTracker(playerState.playList)
+    const accepted: AnyListen.Music.MusicInfo[] = []
+    const ruleRejected: AnyListen.Music.MusicInfo[] = []
+    const CHUNK = 4
+    for (let i = 0; i < remainder.length && accepted.length < want; i += CHUNK) {
+      if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
+      const chunk = remainder.slice(i, i + CHUNK)
+      const checks = await Promise.all(chunk.map(preflightMusicUrl))
+      for (let j = 0; j < chunk.length; j++) {
+        if (!checks[j]) continue
+        const song = chunk[j]
+        if (!trackerAllows(tracker, song, tracker.nextIdx)) {
+          ruleRejected.push(song)
+          continue
+        }
+        acceptIntoTracker(tracker, song, tracker.nextIdx)
+        tracker.nextIdx++
+        accepted.push(song)
+        if (accepted.length >= want) break
+      }
+    }
+    if (accepted.length < want && ruleRejected.length) {
+      for (const song of ruleRejected) {
+        if (accepted.length >= want) break
+        if (!trackerAllowsLoose(tracker, song, tracker.nextIdx)) continue
+        acceptIntoTracker(tracker, song, tracker.nextIdx)
+        tracker.nextIdx++
+        accepted.push(song)
+      }
+    }
+    if (!accepted.length) return
+    await withRadioAppendLock(async () => {
+      if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
+      const finalAccepted = filterAppendable(accepted)
+      if (!finalAccepted.length) return
+      const newItems = createPlayMusicInfoList({
+        musicInfos: finalAccepted,
+        listId,
+        source: playerState.playInfo.source,
+        playLater: false,
+      })
+      await addPlayListMusic({ musics: newItems, pos: playerState.playList.length })
+      console.log(`[radio] backfill appended ${finalAccepted.length}`)
+    })
+  } catch (err) {
+    console.warn('[radio] backfill failed', err)
+  }
+}
+
+// 首首秒开：把后面最多 2 首在线歌的音频提前拉一遍，让 VPS 代理把整首歌写进缓存，切歌时毫秒级响应
+let prefetchedItemIds = new Set<string>()
+let lastPrefetchStartAt = 0
+export const prefetchUpcomingRadioAudio = async () => {
+  try {
+    const list = playerState.playList
+    const curItemId = playerState.playMusicInfo?.itemId
+    if (!curItemId) return
+    const idx = list.findIndex((m) => m.itemId === curItemId)
+    if (idx < 0) return
+    // 蜂窝网络或开了省流量时不预取
+    const conn = (navigator as unknown as { connection?: { type?: string; saveData?: boolean } }).connection
+    if (conn?.saveData || conn?.type === 'cellular') return
+    if (Date.now() - lastPrefetchStartAt < 3000) return
+    lastPrefetchStartAt = Date.now()
+    if (prefetchedItemIds.size > 12) prefetchedItemIds = new Set()
+    let prefetched = 0
+    for (let i = idx + 1; i < list.length && prefetched < 2; i++) {
+      const next = list[i]
+      if (!next || next.playLater) continue
+      const info = next.musicInfo
+      if (info.isLocal) continue
+      if (prefetchedItemIds.has(next.itemId)) continue
+      prefetchedItemIds.add(next.itemId)
+      prefetched++
+      const { url } = await getMusicUrl({ musicInfo: info }).catch(() => ({ url: '' }))
+      if (!url || playerState.playMusicInfo?.itemId !== curItemId) return
+      const finalUrl = buildUrl(url, settingState.setting['network.proxyAllResources'], appState.proxyServerHost)
+      const res = await fetch(finalUrl)
+      if (res.ok) await res.arrayBuffer().catch(() => {})
+      console.log('[radio] prefetched upcoming audio')
+    }
+  } catch {}
+}
+
+const playRadioQueue = async (): Promise<boolean> => {
   const buildSeq = ++radioBuildSeq
   const startSeq = getListPlaySeq()
-  const { queue, data, usedKeys } = await buildRadioQueue(seed)
+  const { queue, data, usedKeys, remaining } = await buildRadioQueue(heartbeatMode ? getActiveHeartbeatClues() : null)
+  console.log('[radio] build done', { queue: queue.length, buildSeq, radioBuildSeq, active: radioState.active, startSeq, seq: getListPlaySeq() })
   // 构建期间用户可能已点了别的歌/切换了列表（电台已被置为未激活）或又发起了新的电台构建，此时放弃本次结果
   if (isRadioPlayStale(buildSeq, startSeq)) return false
   if (!queue.length) {
@@ -784,19 +2583,29 @@ const playRadioQueue = async (seed?: AnyListen.Music.MusicInfo | null): Promise<
   if (isRadioPlayStale(buildSeq, startSeq)) return false
   radioSessionId++
   const listId = `radio_${Date.now()}_${radioSessionId}`
-  currentSeed = seed ?? null
-  radioState.seedName = seed?.name ?? ''
-  radioState.seedSinger = seed?.singer ?? ''
+  const tPlay = Date.now()
   await playList(listId, queue, 0, true)
-  void appendExplorationSongs(listId, data, usedKeys, queue.length < 5 ? 0 : Math.max(1, Math.round(queue.length * 0.1)))
+  console.log('[radio] playList resolved ms', Date.now() - tPlay)
+  window.setTimeout(() => {
+    void ensureRadioSourceProbe()
+    void syncFeedbackWithCloud()
+    void refreshRadioDataAfterPlayback()
+  }, 3000)
+  // 心动模式不允许通用探索池灌入（会带来与线索语种/曲风无关的歌）
+  if (!heartbeatMode) {
+    void appendExplorationSongs(listId, data, usedKeys, queue.length < 5 ? 0 : Math.max(2, Math.round(queue.length * 0.25)))
+  }
+  if (remaining?.length) {
+    void fillRadioQueueBackground(listId, data, remaining, Math.max(0, 10 - queue.length))
+  }
   return true
 }
 
-const REPLENISH_THRESHOLD = 5
-const REPLENISH_BATCH_MAX = 30
+const REPLENISH_THRESHOLD = 4
+const REPLENISH_BATCH_MAX = 10
 
 export const checkReplenishRadioQueue = () => {
-  if (!radioState.active || replenishing) return
+  if (!radioState.active || replenishing || radioState.building) return
   const listId = String(playerState.playInfo.listId ?? '')
   if (!listId.startsWith('radio_')) return
   const remaining = playerState.playList.length - 1 - playerState.playInfo.index
@@ -808,43 +2617,57 @@ const replenishRadioQueue = async (listId: string) => {
   if (replenishing) return
   replenishing = true
   try {
-    await loadSoftSignals(true)
-    const data = await collectRadioData()
-    const queries = await buildSearchQueries(data, currentSeed)
-    const onlineResults = await searchOnlineSongs(queries)
-    const online = collectOnlineCandidates(onlineResults, data)
-    const usedKeys = new Set<string>()
-    for (const m of playerState.playList) {
-      if (m.playLater) continue
-      usedKeys.add(
-        `${normalizeTitle(m.musicInfo.name ?? '', m.musicInfo.singer)}::${normalizeSingerKey(m.musicInfo.singer ?? '')}`
-      )
+    await Promise.all([loadSoftSignals(true), collectRadioDataCached(), ensureRadioSourceProbe()])
+    const data = await collectRadioDataCached()
+    const activeClues = heartbeatMode ? getActiveHeartbeatClues() : null
+    const queries = await buildSearchQueries(data, activeClues)
+    const queryResults = await searchOnlineSongs(queries)
+    let streams = collectStreamPools(queryResults, data, activeClues)
+    const countStreams = () => streams.reduce((sum, pool) => sum + pool.songs.length, 0)
+    if (!countStreams() && queryResults.some((r) => r.list.length)) {
+      streams = collectStreamPools(queryResults, data, activeClues, false)
     }
-    const fresh: AnyListen.Music.MusicInfo[] = []
-    for (const song of online.songs) {
-      const key = `${normalizeTitle(song.name ?? '', song.singer)}::${normalizeSingerKey(song.singer ?? '')}`
-      if (usedKeys.has(key)) continue
-      usedKeys.add(key)
-      fresh.push(song)
-    }
+    if (!countStreams()) return
     if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
     const batchReasons: Record<string, RadioReason> = {}
-    const weights = buildWeights(fresh, radioState.mode, currentSeed, data, batchReasons)
-    const batch = diverseWeightedOrder(fresh, weights).slice(0, REPLENISH_BATCH_MAX)
+    const orderedStreams = streams
+      .map((pool) =>
+        weightShuffleOrder(
+          pool.songs,
+          buildWeights(pool.songs, radioState.mode, data, batchReasons, activeClues ?? [])
+        )
+      )
+      .filter((list) => list.length)
+    const interleaved = mmrOrder(interleaveOrderedStreams(orderedStreams), { lambda: getAdaptiveMmrLambda() })
+    const tracker = createQueueTracker(playerState.playList)
+    const pre = await preflightPlayableBatch(interleaved, REPLENISH_BATCH_MAX, tracker)
+    // 补给不再兜底塞未预检的歌：宁可这次少补，也不让播不了的链接进队列
+    const batch = pre.accepted
     if (!batch.length) return
-    const newItems = createPlayMusicInfoList({
-      musicInfos: batch,
-      listId,
-      source: playerState.playInfo.source,
-      playLater: false,
-    })
-    await addPlayListMusic({ musics: newItems, pos: playerState.playList.length })
-    for (const song of batch) {
-      const reason = batchReasons[song.id]
-      if (reason) radioState.reasons[song.id] = reason
+    if (!activeClues) {
+      const leftover = interleaved.slice(pre.consumed)
+      if (leftover.length) saveCandidatePool(leftover)
     }
-    console.log(`[radio] replenish appended ${batch.length}`)
-    void appendExplorationSongs(listId, data, usedKeys, batch.length < 5 ? 0 : Math.max(1, Math.round(batch.length * 0.1)))
+    await withRadioAppendLock(async () => {
+      if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
+      const finalBatch = filterAppendable(batch)
+      if (!finalBatch.length) return
+      const newItems = createPlayMusicInfoList({
+        musicInfos: finalBatch,
+        listId,
+        source: playerState.playInfo.source,
+        playLater: false,
+      })
+      await addPlayListMusic({ musics: newItems, pos: playerState.playList.length })
+      for (const song of finalBatch) {
+        const reason = batchReasons[song.id]
+        if (reason) radioState.reasons[song.id] = reason
+      }
+      console.log(`[radio] replenish appended ${finalBatch.length}`)
+    })
+    if (!heartbeatMode) {
+      void appendExplorationSongs(listId, data, new Set<string>(), batch.length < 5 ? 0 : Math.max(2, Math.round(batch.length * 0.25)))
+    }
   } catch (err) {
     console.warn('[radio] replenish failed', err)
   } finally {
@@ -852,32 +2675,75 @@ const replenishRadioQueue = async (listId: string) => {
   }
 }
 
-export const startRadio = async (seed?: AnyListen.Music.MusicInfo) => {
+export const startRadio = async (
+  options: { heartbeat?: boolean; heartbeatSong?: AnyListen.Music.MusicInfo; heartbeatSongs?: AnyListen.Music.MusicInfo[] } = {}
+) => {
+  // 在用户点击的手势回调栈内同步激活 <audio> 元素（静音占位），解析完 URL 后即可自动播放，无需再点一次屏幕
+  primeAudioElement()
+  console.log('[radio] startRadio', { heartbeat: !!options.heartbeat, clue: options.heartbeatSong?.name })
+  const prevState = {
+    active: radioState.active,
+    open: radioState.open,
+    heartbeat: radioState.heartbeat,
+    heartbeatSong: radioState.heartbeatSong,
+    heartbeatClues: radioState.heartbeatClues,
+    mode: heartbeatMode,
+    clue: heartbeatSongClue,
+    extraClues: heartbeatExtraClues,
+  }
+  heartbeatMode = !!options.heartbeat
+  const allClues = heartbeatMode ? [options.heartbeatSong, ...(options.heartbeatSongs ?? [])].filter((c): c is AnyListen.Music.MusicInfo => !!c) : []
+  heartbeatSongClue = allClues[0] ?? null
+  const seenClueIds = new Set<string>()
+  if (heartbeatSongClue) seenClueIds.add(heartbeatSongClue.id)
+  heartbeatExtraClues = allClues.filter((clue) => {
+    if (seenClueIds.has(clue.id)) return false
+    seenClueIds.add(clue.id)
+    return true
+  }).slice(0, 4)
   resetSessionSignals()
   sessionOnlineSingers.clear()
   if (prevPlayMethod == null) prevPlayMethod = getPlayMethod()
   radioState.active = true
   radioState.open = true
-  radioState.seedOpen = !!seed
+  radioState.heartbeat = heartbeatMode
+  syncHeartbeatState()
+  radioState.building = true
   radioState.lastDislike = null
-  const ok = await playRadioQueue(seed ?? null)
+  let ok = false
+  try {
+    ok = await playRadioQueue()
+  } catch (err) {
+    console.warn('[radio] build queue failed', err)
+  } finally {
+    radioState.building = false
+  }
   if (!ok) {
-    radioState.active = false
-    radioState.open = false
-    radioState.seedOpen = false
-    radioState.seedName = ''
-    radioState.seedSinger = ''
+    clearAudioPriming()
+    // 失败时恢复上一状态（比如电台本来在播，只是切换心动模式失败，不应把电台整个掐掉）
+    heartbeatMode = prevState.mode
+    heartbeatSongClue = prevState.clue
+    heartbeatExtraClues = prevState.extraClues
+    setHeartbeatLearningContext('')
+    radioState.active = prevState.active
+    radioState.open = prevState.open
+    radioState.heartbeat = prevState.heartbeat
+    radioState.heartbeatSong = prevState.heartbeatSong
+    radioState.heartbeatClues = prevState.heartbeatClues
   }
 }
 
 export const openRadioPage = () => {
   if (!radioState.active) return
+  console.log('[radio] openRadioPage', { listId: playerState.playInfo.listId, hasInfo: !!playerState.playMusicInfo, stop: playerState.isPlayedStop })
   radioState.open = true
-  radioState.seedOpen = false
   const listId = String(playerState.playInfo.listId ?? '')
   if (!playerState.playMusicInfo || playerState.isPlayedStop || !listId.startsWith('radio_')) {
     // 电台队列已失效（切过别的列表/定时停止等），重新生成队列并播放
-    void playRadioQueue(null)
+    radioState.building = true
+    void playRadioQueue().finally(() => {
+      radioState.building = false
+    })
     return
   }
   // 电台仍激活但处于暂停或后台被系统打断的状态时，重新进入电台页即恢复播放
@@ -886,12 +2752,6 @@ export const openRadioPage = () => {
 
 export const closeRadioPage = () => {
   radioState.open = false
-  radioState.seedOpen = false
-}
-
-/** 从「种子电台」页面返回电台主页面 */
-export const closeSeedPage = () => {
-  radioState.seedOpen = false
 }
 
 export const exitRadio = () => {
@@ -900,10 +2760,15 @@ export const exitRadio = () => {
   stop()
   radioState.active = false
   radioState.open = false
-  radioState.seedOpen = false
-  radioState.seedName = ''
-  radioState.seedSinger = ''
+  radioState.building = false
+  radioState.heartbeat = false
+  radioState.heartbeatSong = null
+  radioState.heartbeatClues = []
   radioState.lastDislike = null
+  heartbeatMode = false
+  heartbeatSongClue = null
+  heartbeatExtraClues = []
+  setHeartbeatLearningContext('')
   if (prevPlayMethod != null) {
     const method = prevPlayMethod
     prevPlayMethod = null
@@ -915,9 +2780,20 @@ export const setRadioMode = async (mode: RadioMode) => {
   if (radioState.mode === mode) return
   saveRadioMode(mode)
   if (!radioState.active) return
-  radioState.seedOpen = false
+  heartbeatMode = false
+  heartbeatSongClue = null
+  heartbeatExtraClues = []
+  setHeartbeatLearningContext('')
+  radioState.heartbeat = false
+  radioState.heartbeatSong = null
+  radioState.heartbeatClues = []
   radioState.lastDislike = null
-  await playRadioQueue(null)
+  radioState.building = true
+  try {
+    await playRadioQueue()
+  } finally {
+    radioState.building = false
+  }
 }
 
 export const dislikeRadioMusic = async (reason: RadioDislikeReason): Promise<RadioLastDislike | null> => {
@@ -929,6 +2805,13 @@ export const dislikeRadioMusic = async (reason: RadioDislikeReason): Promise<Rad
   const keys = await addSoftSignal(reason, info)
   const entry: RadioLastDislike = { kind: reason, name, singer, keys }
   radioState.lastDislike = entry
+  // 心动专属不喜欢学习：记住这个线索上下文里被讨厌的歌手/风格/语种，后续排歌强力降权
+  if (heartbeatMode && heartbeatSongClue) {
+    const ctx = heartbeatContextKey(getActiveHeartbeatClues())
+    const styleKey = getSongStyle(info) || inferStyleFromSinger(singer)
+    const langKey = getSongLang(info, styleKey)
+    recordHeartbeatDislike(ctx, info, styleKey, langKey)
+  }
   // 点击后立即切到下一首
   window.setTimeout(() => {
     if (playerState.playMusicInfo?.musicInfo.id === info.id) {
@@ -947,12 +2830,257 @@ export const undoDislike = async (): Promise<boolean> => {
   return true
 }
 
-export const startHeartbeatRadio = async () => {
-  const loveSongs = await getListMusics(LIST_IDS.LOVE).catch(() => [] as AnyListen.Music.MusicInfo[])
-  if (!loveSongs.length) {
+/**
+ * 心动模式：以一首歌为线索进专属页面，推荐与它风格很像的歌
+ * 不传 song 时从收藏里随机挑一首；收藏为空则用当前播放的歌
+ */
+/** 换一批：按当前模式 / 心动线索重新生成一批歌 */
+export const refreshRadioQueue = async () => {
+  if (!radioState.active) return
+  radioState.lastDislike = null
+  radioState.building = true
+  try {
+    await playRadioQueue()
+  } finally {
+    radioState.building = false
+  }
+}
+
+/** 退出心动模式，回到普通电台（私人推荐/随机按当前模式） */
+export const exitHeartbeatMode = async () => {
+  if (!radioState.heartbeat) return
+  heartbeatMode = false
+  heartbeatSongClue = null
+  heartbeatExtraClues = []
+  setHeartbeatLearningContext('')
+  radioState.heartbeat = false
+  radioState.heartbeatSong = null
+  radioState.heartbeatClues = []
+  radioState.lastDislike = null
+  if (!radioState.active) return
+  radioState.building = true
+  try {
+    await playRadioQueue()
+  } finally {
+    radioState.building = false
+  }
+}
+
+// ---- 心动自动多线索：从收藏里找语种/曲风相近的歌自动补充为附加线索 ----
+const HEARTBEAT_AUTO_CLUES_KEY = 'radioHeartbeatAutoClues'
+export const isHeartbeatAutoCluesEnabled = (): boolean => {
+  try {
+    return localStorage.getItem(HEARTBEAT_AUTO_CLUES_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+export const setHeartbeatAutoCluesEnabled = (enabled: boolean) => {
+  try {
+    localStorage.setItem(HEARTBEAT_AUTO_CLUES_KEY, enabled ? '1' : '0')
+  } catch {}
+}
+const pickAutoHeartbeatClueSongs = async (primary: AnyListen.Music.MusicInfo): Promise<AnyListen.Music.MusicInfo[]> => {
+  try {
+    const loveSongs = await getListMusics(LIST_IDS.LOVE).catch(() => [] as AnyListen.Music.MusicInfo[])
+    if (loveSongs.length < 2) return []
+    // 用带文件夹信息的曲库数据给线索做画像（本地歌的文件夹就是用户自己分的曲风）
+    const data = await collectRadioDataCached().catch(() => null)
+    const folderMap = data?.folderMap ?? new Map<string, string>()
+    const primaryFolder = folderMap.get(primary.id) ?? (data ? resolveClueFolder(primary, folderMap, data.allSongs) : '')
+    const primaryStyle =
+      inferStyleFromSinger(primary.singer) ||
+      inferStyleFromFolder(primaryFolder) ||
+      (detectSongLang(primary) === 'en' ? 'western' : '')
+    const primaryLang = getSongLang(primary, primaryStyle)
+    const primaryTitle = normalizeTitle(primary.name ?? '', primary.singer ?? '')
+    const primarySingers = normalizeSingerParts(primary.singer ?? '')
+    const scored: Array<{ song: AnyListen.Music.MusicInfo; score: number }> = []
+    for (const song of loveSongs) {
+      if (!song || song.id === primary.id) continue
+      const title = normalizeTitle(song.name ?? '', song.singer ?? '')
+      if (title && title === primaryTitle) continue
+      const singers = normalizeSingerParts(song.singer ?? '')
+      if (singers.some((s) => primarySingers.includes(s))) continue
+      const songFolder = folderMap.get(song.id) ?? ''
+      const style = inferStyleFromSinger(song.singer) || inferStyleFromFolder(songFolder)
+      const styleMatch = !!primaryStyle && style === primaryStyle
+      const sameFolder = !!primaryFolder && songFolder === primaryFolder
+      // 只自动补风格相同或同文件夹的收藏；只按「都是中文歌」凑数会塞进风格无关的线索，
+      // 它们的查询和匹配分会反过来主导整个心动模式（选了古风却全推流行）
+      if (!styleMatch && !sameFolder) continue
+      const lang = getSongLang(song, style)
+      const langMatch = primaryLang !== 'unknown' && lang === primaryLang
+      const cnMatch = (primaryLang === 'zh' || primaryLang === 'yue') && (lang === 'zh' || lang === 'yue')
+      const score = (styleMatch ? 2 : 0) + (sameFolder ? 2 : 0) + (langMatch || cnMatch ? 1 : 0)
+      scored.push({ song, score })
+    }
+    if (!scored.length) return []
+    scored.sort((a, b) => b.score - a.score)
+    return pickRandom(
+      scored.slice(0, 8).map((entry) => entry.song),
+      2
+    )
+  } catch {
+    return []
+  }
+}
+
+export const startHeartbeatRadio = async (song?: AnyListen.Music.MusicInfo) => {
+  // 这个函数先 await 收藏列表再调 startRadio，手势栈会丢失，所以先在这里同步激活音频元素
+  primeAudioElement()
+  let clue = song
+  if (!clue) {
+    const loveSongs = await getListMusics(LIST_IDS.LOVE).catch(() => [] as AnyListen.Music.MusicInfo[])
+    if (loveSongs.length) clue = loveSongs[Math.floor(Math.random() * loveSongs.length)]
+  }
+  if (!clue) clue = playerState.playMusicInfo?.musicInfo
+  if (!clue) {
     showNotify(i18n.t('radio__heartbeat_empty'))
     return
   }
-  const seed = loveSongs[Math.floor(Math.random() * loveSongs.length)]
-  await startRadio(seed)
+  const autoSongs = isHeartbeatAutoCluesEnabled() ? await pickAutoHeartbeatClueSongs(clue) : []
+  if (autoSongs.length) {
+    console.log('[radio] heartbeat auto clues', { primary: clue.name, extra: autoSongs.map((s) => `${s.name}-${s.singer}`).join(', ') })
+  }
+  await startRadio({ heartbeat: true, heartbeatSong: clue, heartbeatSongs: autoSongs })
+}
+
+/** 心动多线索：把歌曲加入心动线索（未在心动模式则直接以它为线索开启），重新生成一波更贴合的推荐 */
+export const addHeartbeatClues = async (songs: AnyListen.Music.MusicInfo[]) => {
+  const valid = songs.filter((song) => !!song && !!song.id)
+  if (!valid.length) return
+  if (!radioState.active || !heartbeatMode || !heartbeatSongClue) {
+    await startRadio({ heartbeat: true, heartbeatSong: valid[0], heartbeatSongs: valid.slice(1) })
+    return
+  }
+  const existingIds = new Set(getActiveHeartbeatClues().map((clue) => clue.id))
+  const next = [...heartbeatExtraClues]
+  let added = 0
+  for (const song of valid) {
+    if (existingIds.has(song.id)) continue
+    if (next.length >= 4) break
+    next.push(song)
+    existingIds.add(song.id)
+    added++
+  }
+  if (!added) return
+  heartbeatExtraClues = next
+  syncHeartbeatState()
+  showNotify(i18n.t('radio__heartbeat_clue_added'), 2)
+  if (!radioState.active) return
+  radioState.building = true
+  try {
+    await playRadioQueue()
+  } finally {
+    radioState.building = false
+  }
+}
+
+/** 待播加歌：搜索在线歌曲供加入队列（支持分页加载更多） */
+export const searchRadioAddCandidates = async (text: string, page = 1): Promise<AnyListen.Music.MusicInfo[]> => {
+  const query = text.trim()
+  if (!query) return []
+  const sources = getRadioMusicSearchSources()
+  if (!sources.length) return []
+  const source = sources[0]!
+  const list = await waitWithFallback(
+    (async () => {
+      const { promise } = search(source.extensionId, source.id, query, '', page, 30)
+      const res = await promise
+      return (res.list ?? []).filter(isUsableOnlineSong) as AnyListen.Music.MusicInfo[]
+    })(),
+    SEARCH_TASK_WAIT,
+    [] as AnyListen.Music.MusicInfo[]
+  )
+  const seen = new Set<string>()
+  const out: AnyListen.Music.MusicInfo[] = []
+  for (const item of list) {
+    if (!item?.name) continue
+    const key = `${normalizeTitle(item.name, item.singer)}::${normalizeSingerKey(item.singer ?? '')}`
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
+const applyHeartbeatClues = async (clues: AnyListen.Music.MusicInfo[]) => {
+  if (!clues.length) return
+  heartbeatSongClue = clues[0] ?? null
+  heartbeatExtraClues = clues.slice(1, 5)
+  syncHeartbeatState()
+  if (!radioState.active) return
+  radioState.building = true
+  try {
+    await playRadioQueue()
+  } finally {
+    radioState.building = false
+  }
+}
+
+export const removeHeartbeatClue = async (songId: string) => {
+  if (!heartbeatMode || !heartbeatSongClue) return
+  const all = getActiveHeartbeatClues()
+  if (all.length <= 1) {
+    showNotify(i18n.t('radio__heartbeat_keep_one'), 2)
+    return
+  }
+  await applyHeartbeatClues(all.filter((clue) => clue.id !== songId))
+}
+
+export const setHeartbeatPrimaryClue = async (songId: string) => {
+  if (!heartbeatMode || !heartbeatSongClue) return
+  const all = getActiveHeartbeatClues()
+  const target = all.find((clue) => clue.id === songId)
+  if (!target || target.id === heartbeatSongClue.id) return
+  await applyHeartbeatClues([target, ...all.filter((clue) => clue.id !== songId)])
+}
+
+export const cycleHeartbeatClueWeight = (songId: string) => {
+  const current = radioState.heartbeatClueWeights[songId] ?? 1
+  const next = current >= 1.5 ? 0.5 : current >= 0.9 ? 2 : 1
+  radioState.heartbeatClueWeights = { ...radioState.heartbeatClueWeights, [songId]: next }
+}
+
+export const addHeartbeatCluesFromFavorites = async (count = 2) => {
+  const loveSongs = await getListMusics(LIST_IDS.LOVE).catch(() => [] as AnyListen.Music.MusicInfo[])
+  const existing = new Set(getActiveHeartbeatClues().map((clue) => clue.id))
+  const candidates = loveSongs.filter((song) => !existing.has(song.id))
+  if (!candidates.length) {
+    showNotify(i18n.t('radio__heartbeat_no_fav'), 2)
+    return
+  }
+  await addHeartbeatClues(pickRandom(candidates, count))
+}
+
+/** App 启动后台预热：曲库数据缓存 + 反馈云端合并 + 候选池预载 + 源探测，让进电台更快 */
+export const warmupRadio = async () => {
+  try {
+    // 只做轻量预热：候选池 / 预检云缓存 / 反馈云合并（不碰曲库 DB、不触发探活，避免拖慢用户随时点击进电台）
+    void loadCandidatePool(40)
+    await Promise.all([syncFeedbackWithCloud(), loadPreflightCloud()])
+  } catch (err) {
+    console.warn('[radio] warmup failed', err)
+  }
+}
+
+/** 待播加歌：预检可播后加入当前电台队列末尾 */
+export const addUpcomingRadioSong = async (song: AnyListen.Music.MusicInfo): Promise<boolean> => {
+  const listId = String(playerState.playInfo.listId ?? '')
+  if (!listId.startsWith('radio_')) return false
+  const ok = await preflightMusicUrl(song)
+  if (!ok) {
+    showNotify(i18n.t('radio__add_failed'), 2)
+    return false
+  }
+  if (String(playerState.playInfo.listId ?? '') !== listId) return false
+  const newItems = createPlayMusicInfoList({
+    musicInfos: [song],
+    listId,
+    source: playerState.playInfo.source,
+    playLater: false,
+  })
+  await addPlayListMusic({ musics: newItems, pos: playerState.playList.length })
+  return true
 }

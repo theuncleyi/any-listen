@@ -9,6 +9,57 @@ interface ChromeAudioContext extends AudioContext {
   setSinkId?: (sinkId: string) => Promise<void>
 }
 let audio: HTMLAudioElement | null = null
+let standbyAudio: HTMLAudioElement | null = null
+// 无缝衔接：主音频结束后由预先缓冲好的备用音频元素直接接管
+let gaplessEnabled = false
+let standbyPreparedId = ''
+const deckSources = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>()
+type DeckEventType = 'playing' | 'pause' | 'ended' | 'error' | 'loadeddata' | 'loadstart' | 'canplay' | 'emptied' | 'timeupdate' | 'waiting'
+const deckEventTypes: DeckEventType[] = [
+  'playing',
+  'pause',
+  'ended',
+  'error',
+  'loadeddata',
+  'loadstart',
+  'canplay',
+  'emptied',
+  'timeupdate',
+  'waiting',
+]
+const audioEventListeners = new Map<DeckEventType, Set<() => void>>()
+const registerAudioEvent = (type: DeckEventType, callback: () => void) => {
+  if (!audio) throw new Error('audio not defined')
+  let set = audioEventListeners.get(type)
+  if (!set) {
+    set = new Set()
+    audioEventListeners.set(type, set)
+  }
+  set.add(callback)
+  return () => {
+    set.delete(callback)
+  }
+}
+// 两个音频元素共用一套事件回调：只派发当前活跃音频的事件，交换播放后回调仍然有效
+const bindDeckEvents = (el: HTMLAudioElement) => {
+  for (const type of deckEventTypes) {
+    el.addEventListener(type, () => {
+      if (el !== audio) return
+      const set = audioEventListeners.get(type)
+      if (!set) return
+      for (const cb of [...set]) {
+        try {
+          cb()
+        } catch (err) {
+          console.error(err)
+        }
+      }
+    })
+  }
+  el.addEventListener('playing', () => {
+    void resumeAudioContext()
+  })
+}
 let audioContext: ChromeAudioContext | null = null
 let mediaSource: MediaElementAudioSourceNode | null = null
 let analyser: AnalyserNode | null = null
@@ -90,23 +141,64 @@ export const soundR = 0.5
 
 let audioOutput: HTMLAudioElement | null = null
 
+type AudioSessionNavigator = Navigator & { audioSession?: { type?: string } }
+
+// iOS Safari 默认把网页音频当作 ambient 会话，锁屏/切后台后会被暂停；声明为 playback 才能后台继续播放
+export const setAudioSessionPlayback = () => {
+  try {
+    const nav = navigator as AudioSessionNavigator
+    if (nav.audioSession) nav.audioSession.type = 'playback'
+  } catch {}
+}
+
+// iOS 上 AudioContext 被系统打断后可能是非标准的 'interrupted' 状态（不只 'suspended'），
+// 只要不是 running 就必须尝试 resume，否则音频元素仍在「播放」但整条输出链没声音
+export const resumeAudioContext = (): Promise<void> => {
+  try {
+    if (audioContext && audioContext.state !== 'running') {
+      return audioContext.resume().catch(() => {})
+    }
+  } catch {}
+  return Promise.resolve()
+}
+let audioSessionEventsBound = false
+const handleAudioRouteOrVisible = () => {
+  setAudioSessionPlayback()
+  void resumeAudioContext()
+}
+const bindAudioSessionEvents = () => {
+  if (audioSessionEventsBound || typeof window === 'undefined') return
+  audioSessionEventsBound = true
+  window.addEventListener('pageshow', handleAudioRouteOrVisible)
+  window.addEventListener('focus', handleAudioRouteOrVisible)
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) handleAudioRouteOrVisible()
+  })
+  // 蓝牙/耳机断连重连后重新声明播放类型，尽量让 iOS 重新协商音频路由
+  try {
+    navigator.mediaDevices?.addEventListener?.('devicechange', handleAudioRouteOrVisible)
+  } catch {}
+}
+
 export const createAudio = () => {
   if (audio) return
+  bindAudioSessionEvents()
+  setAudioSessionPlayback()
   audio = new window.Audio()
   audio.controls = false
   audio.autoplay = true
   audio.preload = 'auto'
   audio.crossOrigin = 'anonymous'
+  audio.setAttribute('playsinline', '')
+  bindDeckEvents(audio)
 
-  // https://developer.chrome.com/blog/autoplay
-  audio.addEventListener('playing', () => {
-    if (audioContext?.state == 'suspended') {
-      void audioContext.resume().catch((err) => {
-        console.error('Resume audio context failed:', err)
-        throw err
-      })
-    }
-  })
+  standbyAudio = new window.Audio()
+  standbyAudio.controls = false
+  standbyAudio.autoplay = false
+  standbyAudio.preload = 'auto'
+  standbyAudio.crossOrigin = 'anonymous'
+  standbyAudio.setAttribute('playsinline', '')
+  bindDeckEvents(standbyAudio)
 
   audioContext = new window.AudioContext({ latencyHint: 'playback' })
 }
@@ -114,6 +206,13 @@ export const releasePlayer = async () => {
   if (!audio) return
   setStop()
   audio = null
+  if (standbyAudio) {
+    standbyAudio.pause()
+    standbyAudio.removeAttribute('src')
+    standbyAudio = null
+  }
+  standbyPreparedId = ''
+  gaplessEnabled = false
 
   await audioContext!.close().catch(() => {})
   // eslint-disable-next-line require-atomic-updates
@@ -197,6 +296,14 @@ const connectAudioOutput = () => {
   gainNode.connect(audioDestination)
   return true
 }
+const getDeckSource = (el: HTMLAudioElement): MediaElementAudioSourceNode => {
+  let source = deckSources.get(el)
+  if (!source) {
+    source = audioContext!.createMediaElementSource(el)
+    deckSources.set(el, source)
+  }
+  return source
+}
 const initAdvancedAudioFeatures = () => {
   if (gainNode) return
   if (!audio) throw new Error('audio not defined')
@@ -208,8 +315,15 @@ const initAdvancedAudioFeatures = () => {
   initPanner()
   initGain()
   // source -> analyser -> biquadFilter -> pitchShifter -> [(convolver & convolverSource)->convolverDynamicsCompressor] -> panner -> gain
-  mediaSource = audioContext!.createMediaElementSource(audio)
+  if (tapAnalyser) {
+    try {
+      tapAnalyser.disconnect()
+    } catch {}
+    tapAnalyser = null
+  }
+  mediaSource = getDeckSource(audio)
   mediaSource.connect(analyser!)
+  if (standbyAudio) getDeckSource(standbyAudio).connect(analyser!)
   analyser!.connect(biquads!.get(`hz${freqs[0]}`)!)
   const lastBiquadFilter = biquads!.get(`hz${freqs.at(-1)!}`)!
   lastBiquadFilter.connect(convolverSourceGainNode!)
@@ -231,12 +345,7 @@ const initAudioOutputDestination = () => {
   audioOutput.crossOrigin = 'anonymous'
 
   audioOutput.addEventListener('playing', () => {
-    if (audioContext?.state == 'suspended') {
-      void audioContext.resume().catch((err) => {
-        console.error('Resume audio context failed:', err)
-        throw err
-      })
-    }
+    void resumeAudioContext()
   })
 
   audioDestination = audioContext!.createMediaStreamDestination()
@@ -256,6 +365,29 @@ export const suspendAudioContext = async () => {
 
 export const getAudioContext = () => {
   return audioContext
+}
+// 音频元素是否已被路由进 WebAudio 图（createMediaElementSource 之后元素输出只走 AudioContext，
+// 此时 AudioContext 被系统挂起/打断会「元素在播但没声音」。未路由时 AudioContext 状态不影响出声）
+export const isWebAudioRouted = () => mediaSource != null || tapAnalyser != null
+
+// 输出能量分析抽头（iOS 静音检测 / 音量均衡用）：把音频输出接到 analyser 再进 destination
+let tapAnalyser: AnalyserNode | null = null
+export const getOutputAnalyser = (): AnalyserNode | null => {
+  try {
+    if (!audio || !audioContext) return null
+    // 高级音效链路已初始化：直接复用它链上的 analyser（重复 createMediaElementSource 会抛错）
+    if (analyser) return analyser
+    if (!tapAnalyser) {
+      tapAnalyser = audioContext.createAnalyser()
+      tapAnalyser.fftSize = 256
+      getDeckSource(audio).connect(tapAnalyser)
+      if (standbyAudio) getDeckSource(standbyAudio).connect(tapAnalyser)
+      tapAnalyser.connect(audioContext.destination)
+    }
+    return tapAnalyser
+  } catch {
+    return null
+  }
 }
 
 export const getAnalyser = (): AnalyserNode | null => {
@@ -451,15 +583,48 @@ export const setPitchShifter = (val: number) => {
 
 // export const hasInitedAdvancedAudioFeatures = (): boolean => gainNode != null
 
+// 极短静音 WAV（空采样）：仅在用户手势内播放一次以「激活」audio 元素，绕开移动端自动播放限制
+// 0.1 秒 8kHz/8bit 静音 WAV（有真实采样，避免零长度 WAV 在 iOS 上被判无效音源）
+const SILENT_AUDIO_SRC = 'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA=='
+let primingSilent = false
+export const primeAudioElement = () => {
+  if (!audio) return
+  if (primingSilent || !audio.paused) return
+  if (!audio.src) {
+    primingSilent = true
+    audio.loop = true
+    audio.src = SILENT_AUDIO_SRC
+  }
+  setPlay()
+}
+export const clearAudioPriming = () => {
+  if (!primingSilent || !audio) return
+  primingSilent = false
+  audio.loop = false
+  audio.pause()
+  audio.src = ''
+  audio.removeAttribute('src')
+}
+
 export const setResource = (src: string) => {
   if (!audio) return
+  primingSilent = false
+  audio.loop = false
   src = buildUrl(src, settingState.setting['network.proxyAllResources'], appState.proxyServerHost)
   audio.src = src
 }
 
 export const setPlay = () => {
-  void audio?.play()
+  const promise = audio?.play()
+  if (promise) {
+    // play() 可能因切歌中断或自动播放限制被拒绝，忽略即可，避免未处理的 Promise 拒绝
+    void promise.catch(() => {})
+  }
 }
+
+export const isAudioPaused = () => (audio ? audio.paused : true)
+
+export const getReadyState = () => (audio ? audio.readyState : 0)
 
 export const setPause = () => {
   audio?.pause()
@@ -467,9 +632,12 @@ export const setPause = () => {
 
 export const setStop = () => {
   if (audio) {
+    primingSilent = false
+    audio.loop = false
     audio.src = ''
     audio.removeAttribute('src')
   }
+  clearGaplessStandby()
 }
 
 export const isEmpty = (): boolean => !audio?.src
@@ -521,8 +689,119 @@ export const setMediaDeviceId = async (mediaDeviceId: string) => {
   }
 }
 
+let targetVolume = 0.5
+let volumeNormalizeGain = 1
+let fadeFrame: number | null = null
+const computeEffectiveVolume = () => Math.min(1, Math.max(0, targetVolume * volumeNormalizeGain))
+export const getEffectiveVolume = () => (audio ? audio.volume : computeEffectiveVolume())
 export const setVolume = (volume: number) => {
-  if (audio) audio.volume = volume
+  targetVolume = volume
+  if (fadeFrame != null) return
+  if (audio) audio.volume = computeEffectiveVolume()
+}
+export const setVolumeNormalizeGain = (gain: number) => {
+  const next = Math.min(2, Math.max(0.3, gain))
+  if (next === volumeNormalizeGain) return
+  volumeNormalizeGain = next
+  if (audio && fadeFrame == null) audio.volume = computeEffectiveVolume()
+}
+export const getVolumeNormalizeGain = () => volumeNormalizeGain
+// 切歌/加载新音频时短促淡入，避免突然出声的爆音感
+let fadeSeq = 0
+export const fadeInTrack = (duration = 240) => {
+  if (!audio) return
+  if (fadeFrame != null) cancelAnimationFrame(fadeFrame)
+  fadeFrame = null
+  fadeSeq++
+  const seq = fadeSeq
+  const target = computeEffectiveVolume()
+  // 页面在后台时 rAF 不触发：直接设目标音量，避免整首歌卡在 0 音量「播放中但无声」
+  if (typeof document !== 'undefined' && document.hidden) {
+    audio.volume = target
+    return
+  }
+  const startAt = performance.now()
+  audio.volume = 0
+  const step = (now: number) => {
+    if (!audio || seq !== fadeSeq) {
+      fadeFrame = null
+      return
+    }
+    // rAF 时间戳（帧起始时刻）可能比 startAt 略早：不夹住会让 ratio 变负、eased 变负，
+    // 给 volume 赋负值直接抛 IndexSizeError，rAF 链断掉后音量永远停在 0（播放但无声）
+    const ratio = Math.min(1, Math.max(0, (now - startAt) / duration))
+    const eased = 1 - (1 - ratio) ** 2
+    const targetNow = computeEffectiveVolume()
+    audio.volume = Math.min(1, Math.max(0, targetNow * eased))
+    if (ratio < 1) {
+      fadeFrame = requestAnimationFrame(step)
+    } else {
+      fadeFrame = null
+      audio.volume = targetNow
+    }
+  }
+  fadeFrame = requestAnimationFrame(step)
+  // 淡入途中页面切后台（rAF 被暂停）时兜底：超时直接把音量落到目标值
+  window.setTimeout(() => {
+    if (seq !== fadeSeq || fadeFrame == null) return
+    cancelAnimationFrame(fadeFrame)
+    fadeFrame = null
+    if (audio) audio.volume = computeEffectiveVolume()
+  }, duration + 80)
+}
+
+// ---- 无缝衔接：备用音频元素预加载下一首，当前曲目结束后直接接管 ----
+export const setGaplessEnabled = (enabled: boolean) => {
+  gaplessEnabled = enabled
+  if (!enabled) clearGaplessStandby()
+}
+export const isGaplessEnabled = () => gaplessEnabled
+export const prepareGaplessSource = (musicId: string, url: string) => {
+  if (!gaplessEnabled || !standbyAudio) return
+  if (standbyPreparedId === musicId && standbyAudio.src && standbyAudio.readyState >= 2) return
+  const built = buildUrl(url, settingState.setting['network.proxyAllResources'], appState.proxyServerHost)
+  if (standbyPreparedId === musicId && standbyAudio.src === built) return
+  standbyPreparedId = musicId
+  standbyAudio.loop = false
+  standbyAudio.src = built
+}
+export const hasGaplessPrepared = (musicId: string): boolean => {
+  return gaplessEnabled && !!standbyAudio && standbyPreparedId === musicId && standbyAudio.readyState >= 2
+}
+export const retainGaplessStandby = (musicId: string) => {
+  if (standbyPreparedId && standbyPreparedId !== musicId) clearGaplessStandby()
+}
+export const clearGaplessStandby = () => {
+  standbyPreparedId = ''
+  if (!standbyAudio) return
+  try {
+    standbyAudio.pause()
+    standbyAudio.loop = false
+    standbyAudio.removeAttribute('src')
+    standbyAudio.load()
+  } catch {}
+}
+export const takeOverGapless = (): boolean => {
+  if (!standbyAudio || !audio) return false
+  const oldAudio = audio
+  // 先切换活跃引用，旧音频随后触发的事件会被视为非活跃元素而忽略
+  audio = standbyAudio
+  standbyAudio = oldAudio
+  standbyPreparedId = ''
+  audio.loop = false
+  audio.defaultPlaybackRate = oldAudio.defaultPlaybackRate
+  audio.playbackRate = oldAudio.playbackRate
+  audio.preservesPitch = oldAudio.preservesPitch
+  audio.muted = oldAudio.muted
+  if (fadeFrame != null) {
+    cancelAnimationFrame(fadeFrame)
+    fadeFrame = null
+  }
+  audio.volume = computeEffectiveVolume()
+  try {
+    oldAudio.pause()
+  } catch {}
+  return true
 }
 
 export const getDuration = () => {
@@ -535,96 +814,17 @@ export const getDuration = () => {
 
 type Noop = () => void
 
-export const onPlaying = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('playing', callback)
-  return () => {
-    audio?.removeEventListener('playing', callback)
-  }
-}
-
-export const onPause = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio?.addEventListener('pause', callback)
-  return () => {
-    audio?.removeEventListener('pause', callback)
-  }
-}
-
-export const onEnded = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('ended', callback)
-  return () => {
-    audio?.removeEventListener('ended', callback)
-  }
-}
-
-export const onError = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('error', callback)
-  return () => {
-    audio?.removeEventListener('error', callback)
-  }
-}
-
-export const onLoadeddata = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('loadeddata', callback)
-  return () => {
-    audio?.removeEventListener('loadeddata', callback)
-  }
-}
-
-export const onLoadstart = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('loadstart', callback)
-  return () => {
-    audio?.removeEventListener('loadstart', callback)
-  }
-}
-
-export const onCanplay = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('canplay', callback)
-  return () => {
-    audio?.removeEventListener('canplay', callback)
-  }
-}
-
-export const onEmptied = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('emptied', callback)
-  return () => {
-    audio?.removeEventListener('emptied', callback)
-  }
-}
-
-export const onTimeupdate = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('timeupdate', callback)
-  return () => {
-    audio?.removeEventListener('timeupdate', callback)
-  }
-}
-
+export const onPlaying = (callback: Noop) => registerAudioEvent('playing', callback)
+export const onPause = (callback: Noop) => registerAudioEvent('pause', callback)
+export const onEnded = (callback: Noop) => registerAudioEvent('ended', callback)
+export const onError = (callback: Noop) => registerAudioEvent('error', callback)
+export const onLoadeddata = (callback: Noop) => registerAudioEvent('loadeddata', callback)
+export const onLoadstart = (callback: Noop) => registerAudioEvent('loadstart', callback)
+export const onCanplay = (callback: Noop) => registerAudioEvent('canplay', callback)
+export const onEmptied = (callback: Noop) => registerAudioEvent('emptied', callback)
+export const onTimeupdate = (callback: Noop) => registerAudioEvent('timeupdate', callback)
 // 缓冲中
-export const onWaiting = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('waiting', callback)
-  return () => {
-    audio?.removeEventListener('waiting', callback)
-  }
-}
+export const onWaiting = (callback: Noop) => registerAudioEvent('waiting', callback)
 
 export const getErrorCode = () => {
   if (audio?.error) console.error(audio?.error)

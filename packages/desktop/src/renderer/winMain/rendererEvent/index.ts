@@ -8,6 +8,7 @@ import { IPC_NAMES } from '@/shared/ipc/names'
 import { createExposeApp } from './app'
 import { createExposeData } from './data'
 import { createExposeDislike } from './dislike'
+import { createExposeDownload } from './download'
 import { createExposeExtension } from './extension'
 import { createExposeHotkey } from './hotKey'
 import { createExposeList } from './list'
@@ -45,6 +46,7 @@ export const init = (sendEvent: (channelName: string, data: unknown) => void) =>
     ...createExposeMusic(),
     ...createExposeResource(),
     ...createExposeDislike(),
+    ...createExposeDownload(),
     ...createExposeTheme(),
     ...createExposeExtension(),
     ...createExposeSoundEffect(),

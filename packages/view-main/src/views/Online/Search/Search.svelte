@@ -5,6 +5,7 @@
   import { i18n } from '@/plugins/i18n'
   import { query, type Params } from '@/plugins/routes'
   import Music from './Music/Music.svelte'
+  import LocalResults from './LocalResults.svelte'
   import Songlist from './Songlist/Songlist.svelte'
   import Album from './Album/Album.svelte'
   import Singer from './Singer/Singer.svelte'
@@ -69,7 +70,10 @@
 </Portal>
 
 {#if activeType.val == 'music'}
-  <Music sourceList={resource.val.musicSearch!} />
+  <div class="mixed-search">
+    <LocalResults text={$query[urlParamKeyMap.query] ?? ''} />
+    <Music sourceList={resource.val.musicSearch!} />
+  </div>
 {:else if activeType.val == 'songlist'}
   <Songlist sourceList={resource.val.songlistSearch!} />
 {:else if activeType.val == 'album'}
@@ -78,8 +82,12 @@
   <Singer sourceList={resource.val.singerSearch!} />
 {/if}
 
-<!-- <style lang="less">
-.container {
-
-}
-</style> -->
+<style lang="less">
+  .mixed-search {
+    display: flex;
+    flex: auto;
+    flex-flow: column nowrap;
+    min-height: 0;
+    overflow: hidden;
+  }
+</style>

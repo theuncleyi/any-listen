@@ -4,6 +4,7 @@
   let {
     multimode,
     picwidth,
+    favoriteColumn,
     selectall,
     onselectall,
     disabledselect,
@@ -11,6 +12,7 @@
     multimode: boolean
     selectall: boolean
     picwidth: number
+    favoriteColumn?: boolean
     disabledselect?: boolean
     onselectall: (all: boolean) => void
   } = $props()
@@ -34,9 +36,10 @@
     {/if}
   </div>
   <span style="flex: auto;">{$t('music_name')}</span>
-  <span style="width: 22%;">{$t('music_singer')}</span>
-  <span style="width: 22%;">{$t('music_album')}</span>
-  <span style="width: 9%;">{$t('music_time')}</span>
+  <span class="col-singer" style="width: 22%;">{$t('music_singer')}</span>
+  <span class="col-album" style="width: 22%;">{$t('music_album')}</span>
+  <span class="col-rating" style="width: 10%;">{favoriteColumn ? $t('music_love') : $t('music_rating')}</span>
+  <span class="col-time" style="width: 9%;">{$t('music_time')}</span>
 </div>
 
 <style lang="less">
@@ -64,5 +67,23 @@
     align-items: center;
     justify-content: center;
     // color: var(--color-font-label);
+  }
+
+  @media (max-width: 900px) {
+    .header {
+      gap: 6px;
+      padding: 0 8px;
+    }
+    .col-singer,
+    .col-album {
+      display: none;
+    }
+    .col-rating {
+      width: 108px !important;
+    }
+    .col-time {
+      width: 44px !important;
+      text-align: right;
+    }
   }
 </style>

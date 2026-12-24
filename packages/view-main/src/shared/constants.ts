@@ -6,6 +6,8 @@ export const LIST_PIC_ICON = {
   [LIST_IDS.LOVE]: 'music_heart',
   [LIST_IDS.DEFAULT]: 'play',
   [LIST_IDS.LAST_PLAYED]: 'time_machine',
+  [LIST_IDS.ARTIST]: 'headphones',
+  [LIST_IDS.RATING]: 'star',
 } as const
 
 export const MODAL_CLASSNAMES = {

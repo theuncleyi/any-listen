@@ -50,4 +50,25 @@
     //   padding: 0 15px;
     // }
   }
+
+  @media (max-width: 900px) {
+    .header {
+      flex-flow: row wrap;
+      padding: 0 12px;
+      row-gap: 0;
+
+      > :global(.list) {
+        flex: 1;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 14px;
+      }
+
+      :global(#online-header-right) {
+        flex: 0 0 100%;
+        min-width: 0;
+        margin-bottom: 4px;
+      }
+    }
+  }
 </style>

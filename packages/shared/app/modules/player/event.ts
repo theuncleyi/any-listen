@@ -14,6 +14,7 @@ export class Event extends _Event {
   }
 
   async playListAction(action: AnyListen.IPCPlayer.PlayListAction): Promise<void> {
+    const tStart = Date.now()
     switch (action.action) {
       case 'set':
         await Promise.all([
@@ -46,6 +47,10 @@ export class Event extends _Event {
       // default:
       //   // eslint-disable-next-line no-case-declarations, @typescript-eslint/no-unused-vars
       //   let unknownAction: never = action
+    }
+    const ms = Date.now() - tStart
+    if (ms > 500 && (action.action === 'set' || action.action === 'unplayedAll' || action.action === 'add')) {
+      console.log(`[perf-db] playListAction ${action.action} ms ${ms}`)
     }
     this.emitEvent('playListAction', action)
   }

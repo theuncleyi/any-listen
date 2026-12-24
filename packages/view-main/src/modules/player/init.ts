@@ -53,7 +53,7 @@ const init = async (isInited: boolean) => {
   if (targetMusicInfo && (!isInited || !playerState.playing)) {
     setPlayMusicInfo(targetMusicInfo, null, info.historyIndex)
     if (settingState.setting['player.isSavePlayTime']) {
-      playerEvent.setProgress(info.time, info.maxTime)
+      playerEvent.setProgress(info.time, info.maxTime, true)
     }
     if (settingState.setting['player.startupAutoPlay']) play()
   }

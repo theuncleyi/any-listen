@@ -1,6 +1,8 @@
-import { MEDIA_FILE_TYPES_LOCAL } from '@any-listen/common/constants'
+import { CANCELED_ERROR_MSG, MEDIA_FILE_TYPES_LOCAL } from '@any-listen/common/constants'
 
 import { showSimpleConfirmModal } from '@/components/apis/dialog'
+import { showInputBox } from '@/components/apis/inputModal/inputBox'
+import { selectLocalFolder } from '@/components/apis/listEditModal/shared'
 import { showNotify } from '@/components/apis/notify'
 import {
   addListMusics,
@@ -13,7 +15,7 @@ import {
 import { settingState } from '@/modules/setting/store/state'
 import { i18n } from '@/plugins/i18n'
 import { showOpenDialog } from '@/shared/ipc/app'
-import { addFolderMusics } from '@/shared/ipc/list'
+import { addFolderMusics, createFolderTreeList } from '@/shared/ipc/list'
 import { createLocalMusicInfos } from '@/shared/ipc/music'
 
 const handleAddMusics = async (listId: string, filePaths: string[], index = -1) => {
@@ -119,6 +121,29 @@ export const removeUserList = async (listInfo: AnyListen.List.MyListInfo) => {
   await removeUserListRemote([listInfo.id]).catch((e: Error) => {
     showNotify(i18n.t('user_list__remove_failed', { name: listInfo.name, err: e.message }))
   })
+}
+
+export const importFolderTree = async () => {
+  const folderPath = await selectLocalFolder()
+  if (!folderPath) return
+
+  const defaultName = folderPath.split(/[\\/]/).filter(Boolean).pop() || folderPath
+  let name: string
+  try {
+    name = await showInputBox({
+      title: i18n.t('user_list_menu__import_folder_tree'),
+      value: defaultName,
+      placeholder: defaultName,
+    })
+  } catch (err) {
+    if (err instanceof Error && err.message === CANCELED_ERROR_MSG) return
+    throw err
+  }
+  name = name.trim()
+  if (!name) return
+
+  await createFolderTreeList(folderPath, name)
+  showNotify(i18n.t('user_list__import_folder_tree_success', { name }))
 }
 
 export { updateUserListPosition } from '@/modules/musicLibrary/store/actions'

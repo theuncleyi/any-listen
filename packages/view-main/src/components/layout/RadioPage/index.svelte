@@ -2,26 +2,409 @@
   import Image from '@/components/base/Image.svelte'
   import SvgIcon from '@/components/base/SvgIcon.svelte'
   import MusicHeartBtn from '@/components/common/MusicHeartBtn.svelte'
-  import VolumeBtn from '@/components/common/VolumeBtn.svelte'
   import Menu, { type MenuList, type Position } from '@/components/base/Menu.svelte'
   import { showNotify } from '@/components/apis/notify'
+  import showDownloadFolderModal from '@/components/apis/downloadFolderModal'
+  import showBatchDownloadModal from '@/components/apis/batchDownloadModal'
+  import { getSongsToFolderDefaults, learnFromDownloadList, rememberDownloadFolders } from '@/modules/downloadPrefs'
   import { lyricLines } from '@/modules/lyric/reactive.svelte'
-  import { seekTo, skipNext } from '@/modules/player/actions'
-  import { musicInfo, playMusicInfo, progress } from '@/modules/player/reactive.svelte'
+  import { seekTo, skipNext, skipPrev, togglePlay } from '@/modules/player/actions'
+  import { musicInfo, playInfo, playList, playMusicInfo, playing, progress } from '@/modules/player/reactive.svelte'
+  import { removePlayListMusic, updatePlayListMusicPos } from '@/modules/player/store/actions'
+  import { clipboardWriteText } from '@/shared/ipc/app'
+  import { buildUrl } from '@any-listen/web'
+  import { appState } from '@/modules/app/store/state'
+  import { downloadMusic as ipcDownloadMusic, getDownloadFolders, getDownloadList } from '@/shared/ipc/download'
+  import { getWeeklyReport, type WeeklyReport } from '@/modules/radio/feedback'
+  import { getExtensionConfigValues } from '@/shared/ipc/extension'
+  import { getSongPlatform, runSourceProbeNow } from '@/modules/radio/platformHealth'
+  import { getCurrentTime, getDuration, getSrc } from '@/plugins/player'
+  import { clearOfflineTracks, hasOfflineTrack, listOfflineTracks } from '@/modules/offlineCache/audioCache'
   import { playerState } from '@/modules/player/store/state'
   import {
+    addHeartbeatCluesFromFavorites,
+    addUpcomingRadioSong,
     closeRadioPage,
-    closeSeedPage,
+    cycleHeartbeatClueWeight,
     dislikeRadioMusic,
+    exitHeartbeatMode,
     exitRadio,
-    setRadioMode,
+    isHeartbeatAutoCluesEnabled,
+    refreshRadioQueue,
+    removeHeartbeatClue,
+    searchRadioAddCandidates,
+    setHeartbeatAutoCluesEnabled,
+    setHeartbeatPrimaryClue,
     startHeartbeatRadio,
-    startRadio,
     undoDislike,
   } from '@/modules/radio/actions'
   import { radioState, type RadioDislikeReason, type RadioLastDislike } from '@/modules/radio/state.svelte'
   import { t } from '@/plugins/i18n'
 
+  let queueVisible = $state(false)
+  let reportVisible = $state(false)
+  let report = $state<WeeklyReport | null>(null)
+  const STYLE_LABELS: Record<string, string> = {
+    pop: '华语流行',
+    cantonese: '粤语',
+    guofeng: '国风',
+    western: '英文',
+    rap: '说唱',
+    country: '乡村',
+    other: '其他',
+    taste: '偏好',
+    heartbeat: '心动',
+    random: '随机',
+  }
+  const upcoming = $derived.by(() => {
+    const list = $playList
+    const start = ($playInfo.index ?? -1) + 1
+    const items: Array<{ item: (typeof list)[number]; index: number; order: number }> = []
+    for (let i = Math.max(0, start); i < list.length; i++) {
+      const item = list[i]
+      if (!item || item.playLater) continue
+      items.push({ item, index: i, order: items.length })
+    }
+    return items
+  })
+  const moveUpcoming = async (order: number, dir: 1 | -1) => {
+    const target = order + dir
+    if (target < 0 || target >= upcoming.length) return
+    const entry = upcoming[order]
+    const neighbor = upcoming[target]
+    if (!entry || !neighbor) return
+    await updatePlayListMusicPos({ musics: [entry.item.itemId], pos: neighbor.index })
+  }
+  const moveUpcomingToTop = async (order: number) => {
+    if (order <= 0) return
+    const entry = upcoming[order]
+    const first = upcoming[0]
+    if (!entry || !first) return
+    await updatePlayListMusicPos({ musics: [entry.item.itemId], pos: first.index })
+  }
+  const openReport = () => {
+    report = getWeeklyReport()
+    reportVisible = true
+  }
+  const reportText = (r: WeeklyReport) => {
+    const lines = [
+      $t('radio__report_title'),
+      $t('radio__report_summary', { songs: r.songs, minutes: r.minutes, finished: r.finished, skipped: r.skipped }),
+    ]
+    if (r.topSingers.length) {
+      lines.push($t('radio__report_top_singers', { list: r.topSingers.map((item) => `${item.name}×${item.count}`).join('、') }))
+    }
+    if (r.styles.length) {
+      lines.push(
+        $t('radio__report_styles', {
+          list: r.styles.map((item) => `${STYLE_LABELS[item.style] ?? item.style}×${item.count}`).join('、'),
+        })
+      )
+    }
+    if (r.weeklyTrend.some((n) => n > 0)) {
+      lines.push($t('radio__report_trend', { list: r.weeklyTrend.join(' → ') }))
+    }
+    if (r.peakHour != null) {
+      lines.push($t('radio__report_hours', { from: r.peakHour, to: (r.peakHour + 1) % 24 }))
+    }
+    if (r.finished + r.skipped > 0) {
+      lines.push($t('radio__report_completion', { rate: Math.round(r.completionRate * 100) }))
+    }
+    return lines.join('\n')
+  }
+  const exportReport = async () => {
+    try {
+      await clipboardWriteText(reportText(report ?? getWeeklyReport()))
+      showNotify($t('radio__report_copied'), 2)
+    } catch {
+      showNotify($t('radio__report_copy_failed'), 2)
+    }
+  }
+  let addSearchVisible = $state(false)
+  let addQuery = $state('')
+  let addResults = $state<AnyListen.Music.MusicInfo[]>([])
+  let addSearching = $state(false)
+  let addPage = $state(1)
+  let addHasMore = $state(false)
+  let addLoadingMore = $state(false)
+  const runAddSearch = async (page: number, append: boolean) => {
+    const text = addQuery.trim()
+    if (!text) return
+    const results = await searchRadioAddCandidates(text, page)
+    addResults = append ? [...addResults, ...results.filter((item) => !addResults.some((old) => old.id === item.id))] : results
+    addPage = page
+    addHasMore = results.length >= 20
+  }
+  const searchAddSongs = async () => {
+    if (!addQuery.trim() || addSearching) return
+    addSearching = true
+    try {
+      await runAddSearch(1, false)
+    } catch {
+      addResults = []
+    } finally {
+      addSearching = false
+    }
+  }
+  const loadMoreAdd = async () => {
+    if (addLoadingMore || !addHasMore) return
+    addLoadingMore = true
+    try {
+      await runAddSearch(addPage + 1, true)
+    } catch {
+    } finally {
+      addLoadingMore = false
+    }
+  }
+  const addSongToQueue = async (song: AnyListen.Music.MusicInfo) => {
+    const ok = await addUpcomingRadioSong(song)
+    if (!ok) return
+    addResults = addResults.filter((item) => item.id !== song.id)
+    showNotify($t('radio__add_done'), 2)
+  }
+  let batchDownloading = $state(false)
+  const downloadUpcoming = async () => {
+    if (batchDownloading) return
+    const songs = upcoming.map((entry) => entry.item.musicInfo).filter((m) => !m.isLocal)
+    if (!songs.length) {
+      showNotify($t('radio__batch_download_empty'), 2)
+      return
+    }
+    let folderInfo: { savePath: string; folders: string[] }
+    try {
+      folderInfo = await getDownloadFolders()
+    } catch (err) {
+      showNotify($t('radio__batch_download_failed', { message: (err as Error).message }), 3)
+      return
+    }
+    const { savePath, folders } = folderInfo
+    try {
+      learnFromDownloadList(savePath, await getDownloadList())
+    } catch {}
+    const folderBySong = new Map<string, string>()
+    if (songs.length === 1) {
+      const folder = await showDownloadFolderModal(folders)
+      if (folder == null) return
+      folderBySong.set(songs[0].id, folder)
+      rememberDownloadFolders([{ musicInfo: songs[0], folder }])
+    } else {
+      let choices: Array<{ musicInfo: AnyListen.Music.MusicInfo; folder: string }> | null
+      try {
+        choices = await showBatchDownloadModal(songs, folders, getSongsToFolderDefaults(songs))
+      } catch (err) {
+        showNotify($t('radio__batch_download_failed', { message: (err as Error).message }), 3)
+        return
+      }
+      if (!choices?.length) return
+      rememberDownloadFolders(choices)
+      for (const choice of choices) folderBySong.set(choice.musicInfo.id, choice.folder)
+    }
+    batchDownloading = true
+    let ok = 0
+    let fail = 0
+    try {
+      for (const song of songs) {
+        try {
+          await ipcDownloadMusic(song as AnyListen.Music.MusicInfoOnline, 'flac', folderBySong.get(song.id) ?? '')
+          ok += 1
+        } catch {
+          fail += 1
+        }
+      }
+    } finally {
+      batchDownloading = false
+    }
+    showNotify($t('radio__batch_download_done', { ok, fail }), 3)
+  }
+  // ---- 待播拖拽 & 批量操作 ----
+  let dragOrder = $state<number | null>(null)
+  const moveUpcomingTo = async (fromOrder: number, toOrder: number) => {
+    if (fromOrder === toOrder) return
+    const entry = upcoming[fromOrder]
+    const target = upcoming[toOrder]
+    if (!entry || !target) return
+    await updatePlayListMusicPos({ musics: [entry.item.itemId], pos: target.index })
+  }
+  const handleQueueDrop = (toOrder: number, event: DragEvent) => {
+    event.preventDefault()
+    const from = dragOrder ?? Number(event.dataTransfer?.getData('text/plain'))
+    dragOrder = null
+    if (Number.isFinite(from) && from !== toOrder) void moveUpcomingTo(from, toOrder)
+  }
+  const clearUpcoming = async () => {
+    if (!upcoming.length) return
+    await removePlayListMusic(upcoming.map((entry) => entry.item.itemId))
+  }
+  const keepFirstUpcoming = async (keep = 5) => {
+    if (upcoming.length <= keep) return
+    await removePlayListMusic(upcoming.slice(keep).map((entry) => entry.item.itemId))
+  }
+  // ---- 心动线索管理 ----
+  let cluePanelVisible = $state(false)
+  const clueContributions = $derived.by(() => {
+    const counts: Record<string, number> = {}
+    for (const reason of Object.values(radioState.reasons)) {
+      if (reason.kind === 'heartbeatMatch' && reason.clue) {
+        counts[reason.clue] = (counts[reason.clue] ?? 0) + 1
+      } else if (reason.kind === 'heartbeatStyle' && reason.value) {
+        counts[reason.value] = (counts[reason.value] ?? 0) + 1
+      }
+    }
+    return counts
+  })
+  const clueMaxContribution = $derived.by(() => {
+    let max = 1
+    for (const count of Object.values(clueContributions)) {
+      if (count > max) max = count
+    }
+    return max
+  })
+  const clueWeightPercent = (weight?: number) => Math.min(100, Math.max(10, ((weight ?? 1) / 2) * 100))
+  const clueContribPercent = (name: string) => {
+    const count = clueContributions[name] ?? 0
+    return count ? Math.max(8, Math.round((count / clueMaxContribution) * 100)) : 0
+  }
+  const addClueFromFavorites = () => {
+    void addHeartbeatCluesFromFavorites(2)
+  }
+  let autoCluesOn = $state(isHeartbeatAutoCluesEnabled())
+  const toggleAutoClues = () => {
+    autoCluesOn = !autoCluesOn
+    setHeartbeatAutoCluesEnabled(autoCluesOn)
+  }
+  // ---- 离线缓存面板（IndexedDB 离线音频缓存） ----
+  let cacheVisible = $state(false)
+  let cacheLoading = $state(false)
+  let cacheEntries = $state<Array<{ url: string; size: number; name?: string; singer?: string }>>([])
+  const openCachePanel = async () => {
+    cacheVisible = true
+    cacheLoading = true
+    try {
+      const tracks = await listOfflineTracks()
+      cacheEntries = tracks.map((track) => ({
+        url: track.id,
+        size: track.size,
+        name: track.name,
+        singer: track.singer,
+      }))
+    } finally {
+      cacheLoading = false
+    }
+  }
+  const cacheTotalMb = $derived.by(() => {
+    const total = cacheEntries.reduce((sum, entry) => sum + entry.size, 0)
+    return (total / 1024 / 1024).toFixed(1)
+  })
+  const clearAudioCache = async () => {
+    try {
+      await clearOfflineTracks()
+    } catch {}
+    cacheEntries = []
+    showNotify($t('radio__cache_cleared'), 2)
+  }
+  // ---- 音源健康面板 ----
+  interface SourceRow {
+    id: string
+    name: string
+    platform: string
+    subscription: string
+    enabled: boolean
+    searchOk: boolean
+    mediaOk: boolean
+    mediaMs?: number
+    error?: string
+  }
+  let sourcesVisible = $state(false)
+  let sourcesLoading = $state(false)
+  let probing = $state(false)
+  let sourceEntries = $state<SourceRow[]>([])
+  const loadSourcesPanel = async () => {
+    sourcesLoading = true
+    try {
+      const cfg = (await getExtensionConfigValues('musicfree-source-loader', [
+        'subscribedSources',
+        'enabledSubscriptionSources',
+      ])) as {
+        subscribedSources?: Array<{
+          id?: string
+          name?: string
+          platform?: string
+          displayName?: string
+          subscriptionName?: string
+          health?: { searchOk?: boolean; mediaOk?: boolean; mediaMs?: number; mediaError?: string; searchError?: string }
+        }>
+        enabledSubscriptionSources?: string[]
+      }
+      const enabled = new Set(cfg.enabledSubscriptionSources ?? [])
+      sourceEntries = (cfg.subscribedSources ?? []).map((src) => ({
+        id: src.id ?? '',
+        name: src.displayName ?? src.name ?? src.platform ?? src.id ?? '',
+        platform: src.platform ?? '',
+        subscription: src.subscriptionName ?? '',
+        enabled: enabled.has(src.id ?? ''),
+        searchOk: !!src.health?.searchOk,
+        mediaOk: !!src.health?.mediaOk,
+        mediaMs: src.health?.mediaMs,
+        error: src.health?.mediaError ?? src.health?.searchError ?? '',
+      }))
+      sourceEntries.sort((a, b) => Number(b.enabled) - Number(a.enabled) || Number(b.mediaOk) - Number(a.mediaOk))
+    } catch {
+      sourceEntries = []
+    } finally {
+      sourcesLoading = false
+    }
+  }
+  const openSourcesPanel = async () => {
+    sourcesVisible = true
+    await loadSourcesPanel()
+  }
+  const reprobeSources = async () => {
+    if (probing) return
+    probing = true
+    try {
+      await runSourceProbeNow()
+    } catch {}
+    probing = false
+    await loadSourcesPanel()
+  }
+  // ---- 当前播放来源 / 离线缓存命中 ----
+  const PLATFORM_LABELS: Record<string, string> = {
+    kugou: '酷狗',
+    qq: 'QQ音乐',
+    kuwo: '酷我',
+    netease: '网易云',
+    qishui: '汽水',
+    migu: '咪咕',
+    bilibili: 'B站',
+  }
+  const playingPlatformLabel = $derived.by(() => {
+    const info = $playMusicInfo?.musicInfo
+    if (!info) return ''
+    const platform = getSongPlatform(info)
+    return platform ? PLATFORM_LABELS[platform] ?? platform : ''
+  })
+  let cacheHit = $state(false)
+  let cacheCheckTimer: ReturnType<typeof setTimeout> | null = null
+  const checkCacheHit = (id?: string) => {
+    if (cacheCheckTimer != null) window.clearTimeout(cacheCheckTimer)
+    if (!id) {
+      cacheHit = false
+      return
+    }
+    cacheCheckTimer = window.setTimeout(() => {
+      cacheCheckTimer = null
+      void hasOfflineTrack(id)
+        .then((has) => {
+          if ($playMusicInfo?.musicInfo?.id === id) cacheHit = has
+        })
+        .catch(() => {})
+    }, 1500)
+  }
+  $effect(() => {
+    const id = $playMusicInfo?.musicInfo?.id
+    cacheHit = false
+    checkCacheHit(id)
+  })
   let undoInfo = $state<RadioLastDislike | null>(null)
   let undoTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -63,12 +446,23 @@
         return $t('radio__reason_album', { name: reason.value ?? '' })
       case 'folder':
         return $t('radio__reason_folder', { name: reason.value ?? '' })
-      case 'seedSinger':
-        return $t('radio__reason_seed_singer')
-      case 'seedAlbum':
-        return $t('radio__reason_seed_album')
-      case 'seedFolder':
-        return $t('radio__reason_seed_folder')
+      case 'heartbeatStyle':
+        return $t('radio__reason_heartbeat_style', { name: reason.value ?? '' })
+      case 'heartbeatMatch': {
+        const detailLabels = (reason.value ?? '')
+          .split(',')
+          .filter(Boolean)
+          .map((code) => $t(code === 'singerStyle' ? 'radio__match_singer_style' : `radio__match_${code}`))
+        if (!detailLabels.length) detailLabels.push($t('radio__match_vibe'))
+        return $t('radio__reason_heartbeat_similar', {
+          percent: reason.num ?? 0,
+          detail: detailLabels.join(' · '),
+        })
+      }
+      case 'heartbeatSinger':
+        return $t('radio__reason_heartbeat_singer', { name: reason.value ?? '' })
+      case 'heartbeatAlbum':
+        return $t('radio__reason_heartbeat_album', { name: reason.value ?? '' })
       case 'hot':
         return $t('radio__reason_hot')
       case 'explore':
@@ -78,10 +472,10 @@
     }
   })
 
-  const lyricContext = $derived.by(() => {
+  // 用播放进度直接定位当前歌词句，避免依赖歌词库定时器（锁屏/后台或刚切歌时会丢行）
+  const lyricActiveIndex = $derived.by(() => {
     const lines = $lyricLines
-    if (!lines.length) return []
-    // 用播放进度直接定位当前歌词句，避免依赖歌词库定时器（锁屏/后台或刚切歌时会丢行）
+    if (!lines.length) return -1
     const nowMs = $progress.nowPlayTime * 1000
     let idx = -1
     for (let i = 0; i < lines.length; i++) {
@@ -89,34 +483,112 @@
       if (time <= nowMs) idx = i
       else break
     }
-    if (idx < 0) idx = 0
-    const result: Array<{
-      key: string
-      text: string
-      pos: 'far-prev' | 'prev' | 'current' | 'next' | 'far-next'
-    }> = []
-    for (let i = Math.max(0, idx - 3); i <= Math.min(lines.length - 1, idx + 3); i++) {
+    return idx < 0 ? 0 : idx
+  })
+  const lyricDisplayLines = $derived.by(() => {
+    const lines = $lyricLines
+    const out: Array<{ key: string; text: string; time: number; index: number }> = []
+    for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
       if (!line?.text) continue
-      const distance = i - idx
-      const pos =
-        distance === 0
-          ? 'current'
-          : distance === -1
-            ? 'prev'
-            : distance === 1
-              ? 'next'
-              : distance < 0
-                ? 'far-prev'
-                : 'far-next'
-      result.push({ key: String(i), text: line.text, pos })
+      out.push({ key: String(i), text: line.text, time: line.time, index: i })
     }
-    return result
+    return out
+  })
+  const lyricLinePos = (index: number) => {
+    const distance = index - lyricActiveIndex
+    if (distance === 0) return 'current'
+    if (distance === -1) return 'prev'
+    if (distance === 1) return 'next'
+    return distance < 0 ? 'far-prev' : 'far-next'
+  }
+  // ---- 歌词滚动选句：上下滑到某句，松手后播放进度跳到该句时间；点击仍切换播放/暂停 ----
+  let lyricScrollEl = $state<HTMLDivElement | null>(null)
+  let lyricUserTimer: number | null = null
+  let lyricProgrammaticUntil = 0
+  let lyricAutoSuspendUntil = 0
+  // 只有真实用户手势（触摸拖动/滚轮）触发的滚动才允许触发「松手跳句」，
+  // 自动居中/程序滚动产生的 scroll 事件一律忽略，否则会自动 seek 回当前句开头形成几秒循环
+  let lyricUserGesture = false
+  let lyricGestureTimer: number | null = null
+  const centerLyricLine = (index: number, smooth = true) => {
+    const el = lyricScrollEl
+    if (!el || index < 0) return
+    const node = el.querySelector<HTMLElement>(`[data-lidx="${index}"]`)
+    if (!node) return
+    const contRect = el.getBoundingClientRect()
+    const nodeRect = node.getBoundingClientRect()
+    const target = el.scrollTop + (nodeRect.top - contRect.top) + nodeRect.height / 2 - el.clientHeight / 2
+    lyricProgrammaticUntil = Date.now() + 1000
+    el.scrollTo({ top: Math.max(0, target), behavior: smooth ? 'smooth' : 'auto' })
+  }
+  const handleLyricScrollSettle = () => {
+    const el = lyricScrollEl
+    if (!el) return
+    const contRect = el.getBoundingClientRect()
+    if (!contRect.height) return
+    const centerY = contRect.top + contRect.height / 2
+    let bestNode: HTMLElement | null = null
+    let bestDist = Infinity
+    el.querySelectorAll<HTMLElement>('[data-lidx]').forEach((node) => {
+      const r = node.getBoundingClientRect()
+      const distance = Math.abs(r.top + r.height / 2 - centerY)
+      if (distance < bestDist) {
+        bestDist = distance
+        bestNode = node
+      }
+    })
+    if (!bestNode) return
+    const idx = Number((bestNode as HTMLElement).dataset.lidx)
+    const line = $lyricLines[idx]
+    if (!line || bestDist > contRect.height / 2) return
+    lyricAutoSuspendUntil = 0
+    const targetTime = Math.max(0, line.time / 1000)
+    // 目标句就是当前播放句时不再回跳开头（避免原地循环）
+    if (Math.abs(targetTime - playerState.progress.nowPlayTime) > 0.8) seekTo(targetTime)
+    centerLyricLine(idx, true)
+  }
+  const handleLyricGesture = () => {
+    if (Date.now() < lyricProgrammaticUntil) return
+    lyricUserGesture = true
+    if (lyricGestureTimer != null) window.clearTimeout(lyricGestureTimer)
+    lyricGestureTimer = window.setTimeout(() => {
+      lyricGestureTimer = null
+      if (lyricUserTimer == null) lyricUserGesture = false
+    }, 700)
+  }
+  const handleLyricUserScroll = () => {
+    if (!lyricUserGesture) return
+    if (Date.now() < lyricProgrammaticUntil) return
+    lyricAutoSuspendUntil = Date.now() + 4000
+    if (lyricUserTimer != null) window.clearTimeout(lyricUserTimer)
+    lyricUserTimer = window.setTimeout(() => {
+      lyricUserTimer = null
+      lyricUserGesture = false
+      handleLyricScrollSettle()
+    }, 240)
+  }
+  $effect(() => {
+    const idx = lyricActiveIndex
+    const songId = $playMusicInfo?.musicInfo?.id
+    const lines = $lyricLines
+    void songId
+    void lines
+    if (Date.now() < lyricAutoSuspendUntil) return
+    requestAnimationFrame(() => {
+      if (Date.now() >= lyricAutoSuspendUntil) centerLyricLine(idx, true)
+    })
   })
 
   const forward20 = () => {
     const { nowPlayTime, maxPlayTime } = playerState.progress
-    seekTo(maxPlayTime ? Math.min(nowPlayTime + 20, maxPlayTime) : nowPlayTime + 20)
+    // 用音频元素的真实进度/时长计算，避免状态进度滞后导致快进落回循环点
+    const cur = getSrc() ? getCurrentTime() : 0
+    const now = Number.isFinite(cur) && cur > 0 ? cur : nowPlayTime || 0
+    const dur = getSrc() ? getDuration() : 0
+    const max = Number.isFinite(dur) && dur > 0 ? dur : maxPlayTime || 0
+    const target = now + 20
+    seekTo(max ? Math.min(target, Math.max(0, max - 0.3)) : target)
   }
 
   const handleShowDislikeMenu = (event: MouseEvent) => {
@@ -154,90 +626,293 @@
     showNotify($t('radio__undo_done'), 3)
   }
 
-  const handleSeedCurrent = () => {
-    const info = $playMusicInfo?.musicInfo
-    if (!info) return
-    void startRadio(info)
-  }
-
   // 点击整块区域（含下方“收藏”文字）都能触发收藏按钮
   const handleHeartAreaClick = (event: MouseEvent) => {
     if ((event.target as HTMLElement | null)?.closest('button')) return
     ;(event.currentTarget as HTMLElement | null)?.querySelector('button')?.click()
   }
+
+  // ---- 封面取色：生成沉浸式氛围背景（拿不到跨域像素时回退主题色） ----
+  let ambA = $state('')
+  let ambB = $state('')
+  let ambC = $state('')
+  let lastAmbientPic = ''
+  const sampleColors = (source: CanvasImageSource) => {
+    const size = 14
+    const canvas = document.createElement('canvas')
+    canvas.width = size
+    canvas.height = size
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) throw new Error('no ctx')
+    ctx.drawImage(source, 0, 0, size, size)
+    const data = ctx.getImageData(0, 0, size, size).data
+    let r = 0
+    let g = 0
+    let b = 0
+    let n = 0
+    let best = [120, 120, 200]
+    let bestScore = -1
+    for (let i = 0; i < data.length; i += 4) {
+      const R = data[i] ?? 0
+      const G = data[i + 1] ?? 0
+      const B = data[i + 2] ?? 0
+      const A = data[i + 3] ?? 0
+      if (A < 128) continue
+      const max = Math.max(R, G, B)
+      const min = Math.min(R, G, B)
+      const sat = max === 0 ? 0 : (max - min) / max
+      const lum = (R + G + B) / 3
+      if (lum < 16 || lum > 244) continue
+      r += R
+      g += G
+      b += B
+      n++
+      const score = sat * 1.2 + (1 - Math.abs(lum - 140) / 140) * 0.35
+      if (score > bestScore) {
+        bestScore = score
+        best = [R, G, B]
+      }
+    }
+    if (!n) throw new Error('empty')
+    const avg = [Math.round(r / n), Math.round(g / n), Math.round(b / n)]
+    const boost = (c: number[], mul = 1.15) => c.map((v) => Math.min(255, Math.round(v * mul))).join(',')
+    const mix = avg.map((v, i) => Math.round(v * 0.45 + (best[i] ?? v) * 0.55))
+    return {
+      a: `rgba(${boost(avg)}, 0.6)`,
+      b: `rgba(${boost(best, 1.2)}, 0.46)`,
+      c: `rgba(${boost(mix, 1.05)}, 0.36)`,
+    }
+  }
+  const loadImageSrc = (src: string, crossOrigin?: string) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image()
+      if (crossOrigin) img.crossOrigin = crossOrigin
+      img.onload = () => resolve(img)
+      img.onerror = () => reject(new Error('load fail'))
+      img.src = src
+    })
+  const extractAmbientColors = async (pic?: string | null) => {
+    if (!pic || pic === lastAmbientPic) return
+    lastAmbientPic = pic
+    try {
+      // 先试直连（同源可用），不行就走服务端代理抓取图片字节再取色（跨域封面也能取）
+      try {
+        const img = await loadImageSrc(pic, 'anonymous')
+        const colors = sampleColors(img)
+        ambA = colors.a
+        ambB = colors.b
+        ambC = colors.c
+        return
+      } catch {}
+      const proxied = buildUrl(pic, true, appState.proxyServerHost)
+      if (!proxied || proxied === pic) return
+      const res = await fetch(proxied)
+      if (!res.ok) return
+      const blob = await res.blob()
+      if (typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(blob)
+        try {
+          const colors = sampleColors(bitmap)
+          ambA = colors.a
+          ambB = colors.b
+          ambC = colors.c
+        } finally {
+          bitmap.close?.()
+        }
+      }
+    } catch {
+      // 跨域/无封面：保留主题色默认渐变
+    }
+  }
+  $effect(() => {
+    const pic = $musicInfo?.pic
+    void extractAmbientColors(pic)
+  })
+  const ambientStyle = $derived(
+    [ambA ? `--amb-a:${ambA}` : '', ambB ? `--amb-b:${ambB}` : '', ambC ? `--amb-c:${ambC}` : '']
+      .filter(Boolean)
+      .join(';')
+  )
+
+  // ---- 手机左右滑切歌（在封面/信息区，垂直滑动不拦截） ----
+  let swipeDx = $state(0)
+  let swiping = $state(false)
+  let touchStart: { x: number; y: number; active: boolean } | null = null
+  let swipeBlocked = false
+  const onSwipeStart = (event: TouchEvent) => {
+    const touch = event.touches[0]
+    if (!touch) return
+    touchStart = { x: touch.clientX, y: touch.clientY, active: false }
+    swipeBlocked = false
+    swiping = false
+    swipeDx = 0
+  }
+  const onSwipeMove = (event: TouchEvent) => {
+    if (!touchStart || swipeBlocked) return
+    const touch = event.touches[0]
+    if (!touch) return
+    const dx = touch.clientX - touchStart.x
+    const dy = touch.clientY - touchStart.y
+    if (!touchStart.active) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return
+      if (Math.abs(dx) <= Math.abs(dy) * 1.2) {
+        swipeBlocked = true
+        return
+      }
+      touchStart.active = true
+      swiping = true
+    }
+    swipeDx = Math.max(-130, Math.min(130, dx))
+  }
+  const onSwipeEnd = () => {
+    if (!touchStart) return
+    const wasActive = touchStart.active
+    const dx = swipeDx
+    touchStart = null
+    swiping = false
+    swipeDx = 0
+    if (wasActive && Math.abs(dx) > 66) {
+      if (dx < 0) void skipNext()
+      else void skipPrev()
+    }
+  }
 </script>
 
 {#if radioState.open}
-  <div class="radio-page" class:seed-page={radioState.seedOpen}>
+  <div
+    class="radio-page"
+    class:heartbeat-page={radioState.heartbeat}
+    class:playing={$playing}
+    style={ambientStyle}
+  >
+    <div class="ambient-bg" aria-hidden="true">
+      <span class="ambient-blob a"></span>
+      <span class="ambient-blob b"></span>
+      <span class="ambient-blob c"></span>
+      {#if radioState.heartbeat}<span class="ambient-blob hb"></span>{/if}
+    </div>
+    {#if radioState.heartbeat}
+      <div class="hb-aurora" aria-hidden="true"></div>
+      <div class="hb-particles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    {/if}
     <div class="topbar">
-      <button
-        type="button"
-        class="back-btn"
-        aria-label={radioState.seedOpen ? $t('radio__back_to_radio') : $t('btn_back')}
-        onclick={() => {
-          if (radioState.seedOpen) closeSeedPage()
-          else closeRadioPage()
-        }}
-      >
+      <button type="button" class="back-btn" aria-label={$t('btn_back')} onclick={closeRadioPage}>
         <SvgIcon name="back" />
       </button>
-      {#if radioState.seedOpen}
-        <div class="seed-header">
-          <span class="seed-title">{$t('radio__seed_page_title')}</span>
-          {#if radioState.seedName}
-            <span class="seed-anchor">《{radioState.seedName}》</span>
-          {/if}
+      {#if radioState.heartbeat && radioState.heartbeatSong}
+        <div class="heartbeat-clue-pill">
+          <SvgIcon name="love" />
+          <span class="heartbeat-clue-text"
+            >{$t('radio__heartbeat_anchor', { name: radioState.heartbeatSong.name })} · {radioState.heartbeatSong.singer}{#if radioState.heartbeatClues.length > 1} · {$t('radio__heartbeat_clue_count', { n: radioState.heartbeatClues.length })}{/if}</span
+          >
         </div>
       {:else}
-        <div class="mode-switch" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={radioState.mode === 'personal'}
-            class="mode-btn"
-            class:active={radioState.mode === 'personal'}
-            onclick={() => void setRadioMode('personal')}
-          >
-            {$t('radio__mode_personal')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={radioState.mode === 'random'}
-            class="mode-btn"
-            class:active={radioState.mode === 'random'}
-            onclick={() => void setRadioMode('random')}
-          >
-            {$t('radio__mode_random')}
-          </button>
-        </div>
+        <span></span>
       {/if}
-      <button type="button" class="exit-btn" onclick={exitRadio}>{$t('radio__exit')}</button>
+      <div class="topbar-right">
+        <button type="button" class="exit-btn" onclick={exitRadio}>{$t('radio__exit')}</button>
+      </div>
     </div>
+    {#if radioState.building}
+      <div class="building-box">
+        <div class="building-disc" aria-hidden="true"></div>
+        <p class="building-text">{$t('radio__building')}</p>
+      </div>
+    {:else}
     <div class="content">
-      <div class="col-left">
-        <div class="cover">
-          <Image src={$musicInfo.pic} />
+      <div
+        class="col-left"
+        ontouchstart={onSwipeStart}
+        ontouchmove={onSwipeMove}
+        ontouchend={onSwipeEnd}
+        ontouchcancel={onSwipeEnd}
+      >
+        <div
+          class="cover-wrap"
+          class:swiping
+          style={`transform: translateX(${swipeDx * 0.45}px) rotate(${swipeDx * 0.018}deg)`}
+        >
+          {#key $playMusicInfo?.musicInfo?.id ?? $musicInfo?.id ?? ''}
+            <div class="cover">
+              <Image src={$musicInfo.pic} />
+            </div>
+          {/key}
         </div>
         <div class="info">
-          <p class="name">{$musicInfo.name}</p>
-          <p class="singer">{$musicInfo.singer}</p>
-          <p class="time">{$progress.nowPlayTimeStr} / {$progress.maxPlayTimeStr}</p>
+          {#key $playMusicInfo?.musicInfo?.id ?? $musicInfo?.id ?? ''}
+            <div class="track-meta">
+              <p class="name">{$musicInfo.name}</p>
+              <p class="singer">{$musicInfo.singer}</p>
+            </div>
+          {/key}
+          <p class="time">
+            {$progress.nowPlayTimeStr} / {$progress.maxPlayTimeStr}{#if playingPlatformLabel}<span
+                class="time-meta"> · {playingPlatformLabel}</span
+              >{/if}{#if cacheHit}<span class="time-meta"> · {$t('radio__cache_hit')}</span>{/if}
+          </p>
           {#if reasonText}
             <p class="reason">{reasonText}</p>
+          {/if}
+          {#if !radioState.heartbeat}
+            <button
+              type="button"
+              class="heartbeat-chip"
+              aria-label={$t('radio__heartbeat_mode')}
+              onclick={() => void ($playMusicInfo?.musicInfo && startHeartbeatRadio($playMusicInfo.musicInfo))}
+            >
+              <SvgIcon name="love" />
+              {$t('radio__heartbeat_mode')}
+            </button>
+          {:else}
+            <div class="heartbeat-actions-row">
+              <button type="button" class="hb-mini" onclick={() => void exitHeartbeatMode()}>
+                {$t('radio__heartbeat_exit_short')}
+              </button>
+            </div>
           {/if}
         </div>
       </div>
       <div class="col-right">
-        <div class="lyric-box" aria-hidden="true">
-          {#each lyricContext as line (line.key)}
-            <p class="lyric-line {line.pos}">{line.text}</p>
-          {/each}
+        <div
+          class="lyric-box"
+          class:paused={!$playing}
+          role="button"
+          tabindex="0"
+          aria-label={$playing ? $t('player__pause') : $t('player__play')}
+          bind:this={lyricScrollEl}
+          onclick={togglePlay}
+          onkeydown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              togglePlay()
+            }
+          }}
+          onscroll={handleLyricUserScroll}
+          onwheel={handleLyricGesture}
+          ontouchmove={handleLyricGesture}
+          ontouchstart={handleLyricGesture}
+        >
+          <div class="lyric-track">
+            {#each lyricDisplayLines as line (line.key)}
+              <p class="lyric-line {lyricLinePos(line.index)}" data-lidx={line.index}>{line.text}</p>
+            {/each}
+          </div>
+          {#if !$playing}
+            <div class="lyric-paused-hint" aria-hidden="true">
+              <span class="lyric-paused-icon">
+                <svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+                  <use xlink:href="#icon-play" />
+                </svg>
+              </span>
+              <span class="lyric-paused-text">{$t('radio__paused_tap_lyric')}</span>
+            </div>
+          {/if}
         </div>
-        <div class="actions">
-          <button
-            type="button"
-            class="act-btn"
+        <div class="dock">
+          <div class="actions">
+            <button
+              type="button"
+              class="act-btn dislike-btn"
             bind:this={dislikeBtn}
             aria-label={$t('radio__dislike')}
             aria-haspopup="menu"
@@ -254,33 +929,362 @@
             <span class="icon"><SvgIcon name="forward" /></span>
             <span class="label">{$t('radio__forward_20')}</span>
           </button>
-          <button type="button" class="act-btn" aria-label={$t('radio__next')} onclick={() => void skipNext()}>
+          <button type="button" class="act-btn" aria-label={$t('radio__switch_song')} onclick={() => void skipNext()}>
             <span class="icon"><SvgIcon name="skip-next" /></span>
-            <span class="label">{$t('radio__next')}</span>
+            <span class="label">{$t('radio__switch_song')}</span>
           </button>
-          <div class="act-btn volume-btn">
-            <VolumeBtn />
-            <span class="label">{$t('radio__volume')}</span>
+        </div>
+        <div class="extra-links">
+          <button type="button" class="extra-link" onclick={() => (queueVisible = !queueVisible)}>
+            {$t('radio__upcoming', { n: upcoming.length })}
+          </button>
+          <button type="button" class="extra-link" onclick={openReport}>{$t('radio__weekly_report')}</button>
+          <button type="button" class="extra-link" onclick={() => void refreshRadioQueue()}>
+            {$t('radio__refresh_batch')}
+          </button>
+          <button type="button" class="extra-link" onclick={() => void openCachePanel()}>{$t('radio__offline_cache')}</button>
+          <button type="button" class="extra-link" onclick={() => void openSourcesPanel()}>{$t('radio__sources_status')}</button>
           </div>
         </div>
-        <p class="hint">
-          {radioState.mode === 'personal' ? $t('radio__hint_personal') : $t('radio__hint_random')}
-        </p>
-        <div class="seed-row">
-          <button type="button" class="seed-btn" onclick={handleSeedCurrent}>
-            <SvgIcon name="headphones" />
-            {$t('radio__seed_current')}
-          </button>
-          <button type="button" class="seed-btn heartbeat-btn" onclick={() => void startHeartbeatRadio()}>
-            <SvgIcon name="love" />
-            {$t('radio__heartbeat_mode')}
-          </button>
-        </div>
-        {#if radioState.seedName && !radioState.seedOpen}
-          <p class="seed-tip">{$t('radio__seed_tip', { name: radioState.seedName })}</p>
-        {/if}
       </div>
     </div>
+    {/if}
+    {#if queueVisible}
+      <div class="overlay-panel queue-panel">
+        <div class="panel-header">
+          <span>{$t('radio__upcoming_title')}（{upcoming.length}）</span>
+          <div class="panel-header-actions">
+            <button
+              type="button"
+              class="panel-action"
+              onclick={() => (addSearchVisible = !addSearchVisible)}
+            >
+              {$t('radio__add_song')}
+            </button>
+            <button
+              type="button"
+              class="panel-action"
+              disabled={batchDownloading}
+              onclick={() => void downloadUpcoming()}
+            >
+              {$t('radio__batch_download')}
+            </button>
+            <button type="button" class="panel-close" onclick={() => (queueVisible = false)}>×</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          {#if upcoming.length}
+            <div class="queue-batch-row">
+              <button type="button" class="panel-action" onclick={() => void keepFirstUpcoming(5)}>
+                {$t('radio__queue_keep5')}
+              </button>
+              <button type="button" class="panel-action" onclick={() => void clearUpcoming()}>
+                {$t('radio__queue_clear')}
+              </button>
+            </div>
+          {/if}
+          {#if addSearchVisible}
+            <div class="queue-add-row">
+              <input
+                class="queue-add-input"
+                type="search"
+                placeholder={$t('radio__add_placeholder')}
+                bind:value={addQuery}
+                onkeydown={(event) => {
+                  if (event.key === 'Enter') void searchAddSongs()
+                }}
+              />
+              <button
+                type="button"
+                class="panel-action"
+                disabled={addSearching || !addQuery.trim()}
+                onclick={() => void searchAddSongs()}
+              >
+                {$t('radio__add_search')}
+              </button>
+            </div>
+            {#if addResults.length}
+              <div class="queue-add-results">
+                {#each addResults as song (song.id)}
+                  <div class="queue-row">
+                    <span class="queue-name">{song.name}<span class="queue-singer"> · {song.singer}</span></span>
+                    <button type="button" class="panel-action" onclick={() => void addSongToQueue(song)}>
+                      {$t('radio__add')}
+                    </button>
+                  </div>
+                {/each}
+                {#if addHasMore}
+                  <div class="queue-add-more">
+                    <button type="button" class="panel-action" disabled={addLoadingMore} onclick={() => void loadMoreAdd()}>
+                      {$t('radio__add_more')}
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          {/if}
+          {#each upcoming as entry (entry.item.itemId)}
+            <div
+              class="queue-row"
+              draggable="true"
+              ondragstart={(event) => {
+                dragOrder = entry.order
+                event.dataTransfer?.setData('text/plain', String(entry.order))
+                if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+              }}
+              ondragover={(event) => event.preventDefault()}
+              ondrop={(event) => handleQueueDrop(entry.order, event)}
+              ondragend={() => (dragOrder = null)}
+            >
+              <span class="queue-name">{entry.item.musicInfo.name}<span class="queue-singer"> · {entry.item.musicInfo.singer}</span></span>
+              <span class="queue-actions">
+                <button
+                  type="button"
+                  class="queue-move queue-top"
+                  aria-label={$t('radio__move_top')}
+                  disabled={entry.order === 0}
+                  onclick={() => void moveUpcomingToTop(entry.order)}
+                >
+                  {$t('radio__move_top')}
+                </button>
+                <button
+                  type="button"
+                  class="queue-move"
+                  aria-label={$t('radio__move_up')}
+                  disabled={entry.order === 0}
+                  onclick={() => void moveUpcoming(entry.order, -1)}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  class="queue-move"
+                  aria-label={$t('radio__move_down')}
+                  disabled={entry.order === upcoming.length - 1}
+                  onclick={() => void moveUpcoming(entry.order, 1)}
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  class="queue-remove"
+                  aria-label={$t('radio__remove')}
+                  onclick={() => void removePlayListMusic([entry.item.itemId])}
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+          {:else}
+            <p class="panel-empty">{$t('radio__upcoming_empty')}</p>
+          {/each}
+        </div>
+      </div>
+    {/if}
+    {#if reportVisible && report}
+      <div class="overlay-panel report-panel">
+        <div class="panel-header">
+          <span>{$t('radio__report_title')}</span>
+          <div class="panel-header-actions">
+            <button type="button" class="panel-action" onclick={() => void exportReport()}>
+              {$t('radio__report_export')}
+            </button>
+            <button type="button" class="panel-close" onclick={() => (reportVisible = false)}>×</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <p class="report-line">
+            {$t('radio__report_summary', {
+              songs: report.songs,
+              minutes: report.minutes,
+              finished: report.finished,
+              skipped: report.skipped,
+            })}
+          </p>
+          {#if report.topSingers.length}
+            <p class="report-line">
+              {$t('radio__report_top_singers', {
+                list: report.topSingers.map((item) => `${item.name}×${item.count}`).join('、'),
+              })}
+            </p>
+          {/if}
+          {#if report.styles.length}
+            <p class="report-line">
+              {$t('radio__report_styles', {
+                list: report.styles.map((item) => `${STYLE_LABELS[item.style] ?? item.style}×${item.count}`).join('、'),
+              })}
+            </p>
+          {/if}
+          {#if report.weeklyTrend.some((n) => n > 0)}
+            <p class="report-line">
+              {$t('radio__report_trend', { list: report.weeklyTrend.join(' → ') })}
+            </p>
+          {/if}
+          {#if report.peakHour != null}
+            <p class="report-line">
+              {$t('radio__report_hours', { from: report.peakHour, to: (report.peakHour + 1) % 24 })}
+            </p>
+          {/if}
+          {#if report.finished + report.skipped > 0}
+            <p class="report-line">
+              {$t('radio__report_completion', { rate: Math.round(report.completionRate * 100) })}
+            </p>
+          {/if}
+        </div>
+      </div>
+    {/if}
+    {#if cluePanelVisible && radioState.heartbeat}
+      <div class="overlay-panel clues-panel">
+        <div class="panel-header">
+          <span>{$t('radio__heartbeat_manage')}（{radioState.heartbeatClues.length}）</span>
+          <div class="panel-header-actions">
+            <button
+              type="button"
+              class="panel-action"
+              class:active={autoCluesOn}
+              aria-pressed={autoCluesOn}
+              onclick={toggleAutoClues}
+            >
+              {$t('radio__heartbeat_auto_clues')}{autoCluesOn ? ' ✓' : ''}
+            </button>
+            <button type="button" class="panel-action" onclick={addClueFromFavorites}>
+              {$t('radio__heartbeat_from_fav')}
+            </button>
+            <button type="button" class="panel-close" onclick={() => (cluePanelVisible = false)}>×</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          {#each radioState.heartbeatClues as clue (clue.id)}
+            <div class="clue-card">
+              <div class="clue-head">
+                <span class="clue-title">
+                  <span class="clue-pulse" aria-hidden="true"></span>
+                  {clue.name}<span class="queue-singer"> · {clue.singer}</span>
+                  {#if clue.id === radioState.heartbeatSong?.id}
+                    <span class="clue-primary-tag">{$t('radio__heartbeat_primary')}</span>
+                  {/if}
+                </span>
+                <span class="queue-actions">
+                  <button
+                    type="button"
+                    class="clue-weight"
+                    title={$t('radio__heartbeat_weight')}
+                    onclick={() => cycleHeartbeatClueWeight(clue.id)}
+                  >
+                    ×{radioState.heartbeatClueWeights[clue.id] ?? 1}
+                  </button>
+                  {#if clue.id !== radioState.heartbeatSong?.id}
+                    <button type="button" class="panel-action" onclick={() => void setHeartbeatPrimaryClue(clue.id)}>
+                      {$t('radio__heartbeat_set_primary')}
+                    </button>
+                    <button
+                      type="button"
+                      class="queue-remove"
+                      aria-label={$t('radio__remove')}
+                      onclick={() => void removeHeartbeatClue(clue.id)}
+                    >
+                      ×
+                    </button>
+                  {/if}
+                </span>
+              </div>
+              <div class="clue-viz">
+                <div class="clue-bar-row">
+                  <span class="clue-viz-label">{$t('radio__clue_weight_label')}</span>
+                  <div class="clue-bar weight">
+                    <span style={`width:${clueWeightPercent(radioState.heartbeatClueWeights[clue.id])}%`}></span>
+                  </div>
+                  <span class="clue-viz-num">×{radioState.heartbeatClueWeights[clue.id] ?? 1}</span>
+                </div>
+                <div class="clue-bar-row">
+                  <span class="clue-viz-label">{$t('radio__clue_contrib_label')}</span>
+                  <div class="clue-bar contrib">
+                    <span style={`width:${clueContribPercent(clue.name)}%`}></span>
+                  </div>
+                  <span class="clue-viz-num">{$t('radio__heartbeat_contributed', { n: clueContributions[clue.name] ?? 0 })}</span>
+                </div>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
+    {#if cacheVisible}
+      <div class="overlay-panel cache-panel">
+        <div class="panel-header">
+          <span>{$t('radio__cache_title')}</span>
+          <div class="panel-header-actions">
+            <button type="button" class="panel-action" onclick={() => void clearAudioCache()}>
+              {$t('radio__cache_clear')}
+            </button>
+            <button type="button" class="panel-close" onclick={() => (cacheVisible = false)}>×</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          {#if cacheLoading}
+            <p class="panel-empty">…</p>
+          {:else if cacheEntries.length}
+            <p class="report-line">{$t('radio__cache_summary', { n: cacheEntries.length, size: cacheTotalMb })}</p>
+            {#each cacheEntries as entry (entry.url)}
+              <div class="queue-row">
+                <span class="queue-name"
+                  >{entry.name || entry.url}{#if entry.singer}<span class="queue-singer"> · {entry.singer}</span>{/if}</span
+                >
+                <span class="queue-actions">
+                  <span class="clue-viz-num">{(entry.size / 1024 / 1024).toFixed(1)} MB</span>
+                </span>
+              </div>
+            {/each}
+            <p class="cache-hint">{$t('radio__cache_hint')}</p>
+          {:else}
+            <p class="panel-empty">{$t('radio__cache_empty')}</p>
+          {/if}
+        </div>
+      </div>
+    {/if}
+    {#if sourcesVisible}
+      <div class="overlay-panel sources-panel">
+        <div class="panel-header">
+          <span>{$t('radio__sources_title')}</span>
+          <div class="panel-header-actions">
+            <button type="button" class="panel-action" disabled={probing} onclick={() => void reprobeSources()}>
+              {probing ? $t('radio__sources_probing') : $t('radio__sources_reprobe')}
+            </button>
+            <button type="button" class="panel-close" onclick={() => (sourcesVisible = false)}>×</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          {#if sourcesLoading}
+            <p class="panel-empty">…</p>
+          {:else if sourceEntries.length}
+            {#each sourceEntries as src (src.id)}
+              <div class="source-row">
+                <span class="source-name">
+                  <span class="source-platform">{src.name}</span>
+                  <span class="source-sub">{src.subscription}</span>
+                </span>
+                <span class="source-badges">
+                  <span class="badge" class:ok={src.enabled} class:off={!src.enabled}>
+                    {src.enabled ? $t('radio__sources_enabled') : $t('radio__sources_disabled')}
+                  </span>
+                  <span class="badge" class:ok={src.searchOk} class:off={!src.searchOk}>
+                    {$t('radio__sources_search')}{src.searchOk ? ' ✓' : ' ✗'}
+                  </span>
+                  <span class="badge" class:ok={src.mediaOk} class:off={!src.mediaOk} title={src.error || ''}>
+                    {$t('radio__sources_media')}{src.mediaOk ? (src.mediaMs != null ? ` ${src.mediaMs}ms` : ' ✓') : ' ✗'}
+                  </span>
+                </span>
+              </div>
+              {#if src.error && !src.mediaOk}
+                <p class="source-error">{src.error}</p>
+              {/if}
+            {/each}
+          {:else}
+            <p class="panel-empty">{$t('radio__sources_disabled')}</p>
+          {/if}
+        </div>
+      </div>
+    {/if}
     {#if undoInfo}
       <div class="undo-bar" role="status">
         <span class="undo-text">{undoText}</span>
@@ -310,10 +1314,380 @@
   .topbar {
     display: grid;
     flex: none;
-    grid-template-columns: 1fr auto 1fr;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 8px;
     align-items: center;
-    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 6px;
+    padding: calc(4px + env(safe-area-inset-top, 0px)) 12px 0;
+  }
+
+  .heartbeat-clue-pill {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+    justify-self: center;
+    max-width: min(58vw, 420px);
+    min-width: 0;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--hb-accent);
+    background-color: rgb(255 92 138 / 14%);
+    border: 1px solid rgb(255 92 138 / 30%);
+    border-radius: 999px;
+
+    :global(.svg-icon) {
+      flex: none;
+      font-size: 12px;
+    }
+  }
+  .heartbeat-clue-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .heartbeat-actions-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: center;
+    margin-top: 12px;
+  }
+  .hb-mini {
+    padding: 3px 9px;
+    font-size: 11px;
+    color: var(--hb-accent);
+    white-space: nowrap;
+    cursor: pointer;
+    background: rgb(255 92 138 / 10%);
+    border: 1px solid rgb(255 92 138 / 28%);
+    border-radius: 999px;
+
+    &:active {
+      opacity: 0.7;
+    }
+  }
+
+  // 心动模式专属色调：一眼可辨（粉色主题）
+  .radio-page.heartbeat-page {
+    --hb-accent: #ff5c8a;
+    background:
+      radial-gradient(120% 55% at 50% 0%, rgb(255 92 138 / 18%), transparent 70%),
+      var(--color-content-background);
+
+    .cover {
+      box-shadow: 0 10px 30px rgb(255 92 138 / 32%);
+    }
+    .info .reason {
+      color: var(--hb-accent);
+      opacity: 0.9;
+    }
+    .lyric-line.current {
+      color: var(--hb-accent);
+    }
+    .tbtn.main {
+      color: var(--hb-accent);
+    }
+    .hint {
+      color: var(--hb-accent);
+      opacity: 0.72;
+    }
+    .refresh-btn {
+      color: var(--hb-accent);
+    }
+  }
+
+  .extra-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    justify-content: center;
+    margin-top: 14px;
+  }
+  .extra-link {
+    padding: 2px 4px;
+    font-size: 11px;
+    color: var(--color-font-label);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+    background: transparent;
+    border: none;
+    opacity: 0.85;
+
+    &:active {
+      opacity: 0.5;
+    }
+  }
+  .overlay-panel {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    flex-flow: column nowrap;
+    background-color: var(--color-content-background);
+  }
+  .panel-header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 8px;
+    font-size: 15px;
+    font-weight: 600;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .panel-close {
+    width: 32px;
+    height: 32px;
+    font-size: 20px;
+    color: var(--color-font);
+    cursor: pointer;
+    background: transparent;
+    border: none;
+  }
+  .panel-header-actions {
+    display: flex;
+    flex: none;
+    gap: 4px;
+    align-items: center;
+  }
+  .panel-action {
+    padding: 4px 10px;
+    font-size: 12px;
+    color: var(--color-primary);
+    white-space: nowrap;
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid var(--color-primary);
+    border-radius: 999px;
+
+    &:disabled {
+      cursor: default;
+      opacity: 0.5;
+    }
+  }
+  .queue-actions {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    align-items: center;
+  }
+  .queue-move {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    font-size: 15px;
+    color: var(--color-font-label);
+    cursor: pointer;
+    background: transparent;
+    border: none;
+
+    &:disabled {
+      cursor: default;
+      opacity: 0.3;
+    }
+  }
+  .queue-move.queue-top {
+    width: auto;
+    padding: 0 7px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: 999px;
+  }
+  .panel-body {
+    flex: auto;
+    padding: 8px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+  }
+  .queue-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 2px;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .queue-add-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin: 4px 0 10px;
+  }
+  .queue-add-input {
+    flex: 1;
+    min-width: 0;
+    padding: 7px 10px;
+    font-size: 13px;
+    color: var(--color-font);
+    background: var(--color-border);
+    border: none;
+    border-radius: 8px;
+    outline: none;
+  }
+  .queue-add-results {
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .queue-add-more {
+    display: flex;
+    justify-content: center;
+    padding: 8px 0;
+  }
+  .queue-batch-row {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    margin-bottom: 8px;
+  }
+  .queue-row[draggable='true'] {
+    cursor: grab;
+  }
+  .clue-primary-tag {
+    margin-left: 6px;
+    padding: 1px 6px;
+    font-size: 10px;
+    color: var(--hb-accent);
+    background: rgb(255 92 138 / 12%);
+    border: 1px solid rgb(255 92 138 / 30%);
+    border-radius: 999px;
+  }
+  .clue-contrib {
+    margin-left: 6px;
+    font-size: 11px;
+    color: var(--color-font-label);
+  }
+  .clue-weight {
+    flex: none;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 12px;
+    color: var(--color-font);
+    cursor: pointer;
+    background: var(--color-border);
+    border: none;
+    border-radius: 999px;
+  }
+  .cache-hint {
+    font-size: 12px;
+    color: var(--color-font-label);
+  }
+  .source-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 2px;
+  }
+  .source-name {
+    display: flex;
+    flex: 1;
+    flex-flow: column nowrap;
+    min-width: 0;
+  }
+  .source-platform {
+    overflow: hidden;
+    font-size: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .source-sub {
+    font-size: 11px;
+    color: var(--color-font-label);
+  }
+  .source-badges {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 4px;
+    justify-content: flex-end;
+  }
+  .badge {
+    padding: 1px 6px;
+    font-size: 10px;
+    white-space: nowrap;
+    border-radius: 999px;
+
+    &.ok {
+      color: #16a34a;
+      background: rgb(22 163 74 / 12%);
+    }
+    &.off {
+      color: var(--color-font-label);
+      background: rgb(128 128 128 / 12%);
+      opacity: 0.75;
+    }
+  }
+  .source-error {
+    margin: -4px 0 8px;
+    font-size: 11px;
+    color: var(--color-font-label);
+    word-break: break-all;
+    opacity: 0.8;
+  }
+  .hint-meta {
+    opacity: 0.75;
+  }
+  .queue-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .queue-singer {
+    color: var(--color-font-label);
+  }
+  .queue-remove {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    font-size: 16px;
+    color: var(--color-font-label);
+    cursor: pointer;
+    background: transparent;
+    border: none;
+  }
+  .panel-empty {
+    padding: 20px 0;
+    font-size: 13px;
+    color: var(--color-font-label);
+    text-align: center;
+  }
+  .report-line {
+    margin: 10px 0;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  .building-box {
+    display: flex;
+    flex: auto;
+    flex-flow: column nowrap;
+    gap: 16px;
+    align-items: center;
+    justify-content: center;
+    color: var(--color-font-label);
+  }
+  .building-disc {
+    width: 64px;
+    height: 64px;
+    background:
+      radial-gradient(circle at center, var(--color-content-background) 0 12%, transparent 13%),
+      conic-gradient(from 0deg, var(--color-primary) 0 70%, var(--color-primary-light-300-alpha-700) 70% 100%);
+    border-radius: 50%;
+    animation: building-spin 1.1s linear infinite;
+  }
+  .building-text {
+    font-size: 13px;
+  }
+  @keyframes building-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .back-btn {
@@ -335,9 +1709,45 @@
     }
   }
 
+  .topbar-right {
+    display: flex;
+    flex: none;
+    flex-flow: row nowrap;
+    gap: 2px;
+    align-items: center;
+    justify-self: end;
+    white-space: nowrap;
+  }
+  .refresh-btn {
+    display: inline-flex;
+    flex: none;
+    gap: 3px;
+    align-items: center;
+    padding: 6px 4px;
+    font-size: 12px;
+    white-space: nowrap;
+    color: var(--color-font-label);
+    white-space: nowrap;
+    cursor: pointer;
+    background: transparent;
+    border: none;
+
+    :global(.svg-icon) {
+      font-size: 11px;
+    }
+    &:active {
+      color: var(--color-font);
+    }
+    &:disabled {
+      cursor: default;
+      opacity: 0.35;
+    }
+  }
   .exit-btn {
-    padding: 6px 8px;
-    font-size: 13px;
+    flex: none;
+    padding: 6px 4px;
+    font-size: 12px;
+    white-space: nowrap;
     color: var(--color-font-label);
     cursor: pointer;
     background: transparent;
@@ -373,7 +1783,9 @@
   .mode-switch {
     display: flex;
     gap: 2px;
+    justify-self: center;
     padding: 3px;
+    white-space: nowrap;
     background-color: var(--color-primary-light-300-alpha-700);
     border-radius: 999px;
   }
@@ -403,7 +1815,7 @@
     align-items: center;
     justify-content: flex-start;
     min-height: 0;
-    padding: 30px 20px calc(18px + env(safe-area-inset-bottom, 0px));
+    padding: 4px 20px calc(34px + env(safe-area-inset-bottom, 0px));
   }
 
   .col-left,
@@ -412,7 +1824,7 @@
   }
 
   .cover {
-    width: min(54vw, 220px);
+    width: min(46vw, 190px);
     aspect-ratio: 1 / 1;
     margin-bottom: 12px;
     overflow: hidden;
@@ -437,19 +1849,19 @@
       overflow-wrap: break-word;
     }
     .singer {
-      margin-top: 3px;
+      margin-top: 4px;
       font-size: 12px;
       color: var(--color-font-label);
     }
     .time {
-      margin-top: 2px;
+      margin-top: 4px;
       font-size: 11px;
       color: var(--color-font-label);
       font-variant-numeric: tabular-nums;
       opacity: 0.85;
     }
     .reason {
-      margin-top: 3px;
+      margin-top: 5px;
       font-size: 11px;
       line-height: 1.4;
       color: var(--color-font-label);
@@ -457,24 +1869,100 @@
     }
   }
 
-  .lyric-box {
+  .heartbeat-chip {
+    display: inline-flex;
+    gap: 3px;
+    align-items: center;
+    padding: 3px 10px;
+    margin-top: 12px;
+    font-size: 11px;
+    color: var(--color-font-label);
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid var(--color-primary-light-300-alpha-700);
+    border-radius: 999px;
+    transition: @transition-fast;
+    transition-property: color, border-color, opacity;
+
+    :global(.svg-icon) {
+      font-size: 11px;
+    }
+    &:hover {
+      color: var(--color-font);
+      border-color: var(--color-primary);
+    }
+    &:active {
+      opacity: 0.7;
+    }
+  }
+
+  .transport {
     display: flex;
-    flex: auto;
-    flex-flow: column nowrap;
-    gap: 9px;
+    flex: none;
+    flex-flow: row nowrap;
+    gap: 26px;
     align-items: center;
     justify-content: center;
-    width: min(100%, 420px);
-    min-height: 160px;
-    padding: 6px 0;
-    margin: 4px 0 2px;
-    overflow: hidden;
+    margin: 4px 0 0;
+  }
+  .tbtn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px;
+    font-size: 22px;
+    color: var(--color-font);
+    cursor: pointer;
+    background: transparent;
+    border: none;
+    border-radius: 50%;
+
+    &.main {
+      font-size: 31px;
+    }
+    &:hover {
+      opacity: 0.85;
+    }
+    &:active {
+      opacity: 0.6;
+    }
+  }
+
+  .lyric-box {
+    flex: 1 1 0;
+    width: min(100%, 460px);
+    min-height: 190px;
+    padding: 0;
+    margin: 16px 0 12px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+  .lyric-track {
+    display: flex;
+    flex-flow: column nowrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+    min-height: 100%;
+    padding: clamp(70px, 32%, 150px) 0;
+  }
+  .time-meta {
+    opacity: 0.78;
   }
   .lyric-line {
     max-width: 100%;
     overflow: hidden;
-    font-size: 14px;
-    line-height: 1.4;
+    font-size: 15px;
+    line-height: 1.45;
     color: var(--color-font-label);
     text-align: center;
     text-overflow: ellipsis;
@@ -485,9 +1973,9 @@
       opacity 0.2s ease;
     &.current {
       display: -webkit-box;
-      font-size: 19px;
+      font-size: 21px;
       font-weight: 600;
-      line-height: 1.4;
+      line-height: 1.45;
       color: var(--color-primary);
       white-space: normal;
       opacity: 1;
@@ -502,13 +1990,14 @@
   }
 
   .actions {
-    display: grid;
+    display: flex;
     flex: none;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    align-items: start;
-    justify-items: center;
-    width: min(100%, 340px);
-    margin-top: 10px;
+    flex-flow: row nowrap;
+    gap: 30px;
+    align-items: flex-start;
+    justify-content: center;
+    width: min(100%, 380px);
+    margin-top: 0;
   }
   .act-btn {
     display: flex;
@@ -527,8 +2016,9 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      height: 46px;
-      font-size: 24px;
+      width: 100%;
+      height: 52px;
+      font-size: 28px;
     }
     .label {
       font-size: 12px;
@@ -548,11 +2038,18 @@
   }
 
   .heart-btn {
+    :global(.music-heart-btn) {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 52px;
+    }
     :global(.btn) {
-      --size: 46px;
-      width: 46px;
-      height: 46px;
-      padding: 6px;
+      --size: 48px;
+      width: 48px;
+      height: 48px;
+      padding: 0;
+      font-size: 28px;
       color: var(--color-font);
     }
   }
@@ -575,19 +2072,24 @@
 
   @media (max-width: 900px) and (max-height: 720px) {
     .content {
-      padding-top: 12px;
+      padding-top: 2px;
+      padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
     }
     .cover {
-      width: min(42vw, 168px);
-      margin-bottom: 8px;
+      width: min(36vw, 140px);
+      margin-bottom: 6px;
     }
     .info .name {
       font-size: 16px;
     }
     .lyric-box {
       gap: 4px;
-      min-height: 108px;
-      margin: 2px 0 2px;
+      min-height: 120px;
+      margin: 10px 0 8px;
+    }
+    .lyric-track {
+      gap: 4px;
+      padding: 48px 0;
     }
     .lyric-line {
       font-size: 12px;
@@ -599,21 +2101,40 @@
         display: none;
       }
     }
-    .actions {
+    .info .heartbeat-chip {
       margin-top: 8px;
+      padding: 2px 8px;
+    }
+    .transport {
+      gap: 20px;
+      margin: 4px 0 0;
+    }
+    .tbtn {
+      padding: 6px;
+      font-size: 20px;
+      &.main {
+        font-size: 28px;
+      }
+    }
+    .actions {
+      gap: 24px;
+      margin-top: 0;
+    }
+    .extra-links {
+      margin-top: 10px;
     }
     .act-btn .icon {
-      height: 40px;
-      font-size: 21px;
+      height: 44px;
+      font-size: 24px;
     }
-    .play-btn .icon {
-      font-size: 38px;
+    .heart-btn :global(.music-heart-btn) {
+      height: 44px;
     }
     .heart-btn :global(.btn) {
-      --size: 40px;
-      width: 40px;
-      height: 40px;
-      padding: 5px;
+      --size: 42px;
+      width: 42px;
+      height: 42px;
+      font-size: 24px;
     }
     .hint {
       margin-top: 10px;
@@ -709,7 +2230,7 @@
       column-gap: clamp(32px, 5vw, 72px);
       align-items: center;
       justify-content: center;
-      padding: 12px 40px 24px;
+      padding: 4px 40px calc(28px + env(safe-area-inset-bottom, 0px));
     }
     .col-left,
     .col-right {
@@ -720,14 +2241,18 @@
     }
     .col-left {
       flex: none;
-      width: clamp(240px, 30vw, 340px);
+      width: clamp(220px, 26vw, 300px);
     }
     .col-right {
       flex: 0 1 600px;
+      align-self: stretch;
+      justify-content: center;
+      min-height: 0;
+      max-height: 100%;
     }
     .cover {
       width: 100%;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
     .info {
       .name {
@@ -747,24 +2272,38 @@
     }
     .lyric-box {
       width: 100%;
-      min-height: clamp(200px, 30vh, 300px);
+      min-height: clamp(260px, 44vh, 440px);
       gap: 12px;
       margin: 0;
     }
+    .lyric-track {
+      gap: 12px;
+      padding: clamp(100px, 30%, 170px) 0;
+    }
     .lyric-line {
-      font-size: 16px;
+      font-size: 17px;
       &.current {
-        font-size: 24px;
+        font-size: 27px;
       }
       &.far-prev,
       &.far-next {
         font-size: 13px;
       }
     }
+    .transport {
+      gap: 30px;
+      margin-top: 10px;
+    }
+    .tbtn {
+      font-size: 24px;
+      &.main {
+        font-size: 34px;
+      }
+    }
     .actions {
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      width: min(100%, 420px);
-      margin-top: 20px;
+      gap: 34px;
+      width: auto;
+      margin-top: 18px;
     }
     .volume-btn {
       display: flex;
@@ -781,18 +2320,21 @@
     }
     .act-btn {
       .icon {
-        height: 50px;
-        font-size: 26px;
+        height: 56px;
+        font-size: 30px;
       }
       .label {
         font-size: 13px;
       }
     }
+    .heart-btn :global(.music-heart-btn) {
+      height: 56px;
+    }
     .heart-btn :global(.btn) {
-      --size: 50px;
-      width: 50px;
-      height: 50px;
-      padding: 6px;
+      --size: 52px;
+      width: 52px;
+      height: 52px;
+      font-size: 30px;
     }
     .hint {
       max-width: 90%;
@@ -832,6 +2374,849 @@
     }
     .seed-row {
       margin-top: 8px;
+    }
+  }
+  /* ================= 电台页 2026 视觉重做（沉浸氛围 + 玻璃质感 + 悬浮操作栏） ================= */
+  .radio-page {
+    --glass-bg: rgb(128 128 128 / 14%);
+    --glass-bg: color-mix(in srgb, var(--color-content-background) 60%, transparent);
+    --glass-border: rgb(128 128 128 / 16%);
+    --glass-border: color-mix(in srgb, var(--color-font) 12%, transparent);
+    --glass-shadow: 0 20px 50px rgb(0 0 0 / 22%), 0 2px 10px rgb(0 0 0 / 10%);
+    --amb-a: rgba(99, 102, 241, 0.55);
+    --amb-a: color-mix(in srgb, var(--color-primary) 62%, transparent);
+    --amb-b: rgba(56, 189, 248, 0.4);
+    --amb-b: color-mix(in srgb, var(--color-primary) 40%, transparent);
+    --amb-c: rgba(168, 85, 247, 0.3);
+    --amb-c: color-mix(in srgb, var(--color-primary) 26%, transparent);
+    isolation: isolate;
+    overflow: hidden;
+    background-color: var(--color-content-background);
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Helvetica Neue', Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .ambient-bg {
+    position: absolute;
+    inset: -25%;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .ambient-blob {
+    position: absolute;
+    width: 78vmax;
+    height: 78vmax;
+    border-radius: 50%;
+    filter: blur(76px);
+    will-change: transform;
+    animation: ambient-drift 20s ease-in-out infinite alternate;
+    transition: background 1.2s ease;
+  }
+  .ambient-blob.a {
+    top: -34vmax;
+    left: -26vmax;
+    background: radial-gradient(circle at 36% 36%, var(--amb-a), transparent 66%);
+    animation-duration: 22s;
+  }
+  .ambient-blob.b {
+    right: -30vmax;
+    bottom: -32vmax;
+    background: radial-gradient(circle at 60% 40%, var(--amb-b), transparent 66%);
+    animation-duration: 26s;
+    animation-direction: alternate-reverse;
+  }
+  .ambient-blob.c {
+    top: 16%;
+    left: 24%;
+    width: 56vmax;
+    height: 56vmax;
+    background: radial-gradient(circle at 50% 50%, var(--amb-c), transparent 68%);
+    animation-duration: 18s;
+    animation-delay: -6s;
+  }
+  .radio-page:not(.playing) .ambient-blob {
+    animation-play-state: paused;
+  }
+  @keyframes ambient-drift {
+    from {
+      transform: translate3d(-3%, -2%, 0) scale(1);
+    }
+    to {
+      transform: translate3d(4%, 3.5%, 0) scale(1.09);
+    }
+  }
+  .topbar,
+  .content,
+  .building-box {
+    position: relative;
+    z-index: 1;
+  }
+  .topbar {
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 2px;
+    gap: 6px;
+  }
+  .back-btn,
+  .exit-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 34px;
+    border-radius: 999px;
+    color: var(--color-font);
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 10%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+    transition:
+      transform 0.16s ease,
+      background-color 0.2s ease;
+    &:active {
+      transform: scale(0.92);
+    }
+  }
+  .back-btn {
+    width: 34px;
+    padding: 0;
+    font-size: 17px;
+  }
+  .exit-btn {
+    padding: 0 14px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--color-font-label);
+    letter-spacing: 0.01em;
+  }
+  .top-progress {
+    position: absolute;
+    right: 16px;
+    bottom: -2px;
+    left: 16px;
+    height: 2px;
+    overflow: hidden;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--color-font) 10%, transparent);
+    border-radius: 999px;
+  }
+  .top-progress span {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, var(--color-primary), color-mix(in srgb, var(--color-primary) 45%, #ffffff));
+    border-radius: inherit;
+    box-shadow: 0 0 10px color-mix(in srgb, var(--color-primary) 70%, transparent);
+    transition: width 0.3s linear;
+  }
+  .heartbeat-clue-pill {
+    background: color-mix(in srgb, #ff5c8a 16%, transparent);
+    border-color: color-mix(in srgb, #ff5c8a 34%, transparent);
+    box-shadow: 0 6px 24px rgb(255 92 138 / 20%);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
+    backdrop-filter: blur(18px) saturate(150%);
+  }
+  .content {
+    padding: 2px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+    gap: 0;
+  }
+  .col-left {
+    display: flex;
+    flex: none;
+    flex-flow: column nowrap;
+    align-items: center;
+    width: 100%;
+    touch-action: pan-y;
+  }
+  .cover-wrap {
+    position: relative;
+    flex: none;
+    width: min(58vw, 232px);
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+    &.swiping {
+      transition: none;
+    }
+    &::before {
+      position: absolute;
+      inset: 8% 6% -10%;
+      z-index: -1;
+      content: '';
+      background: radial-gradient(closest-side, var(--amb-b), transparent 76%);
+      filter: blur(28px);
+      opacity: 0.9;
+      border-radius: 50%;
+    }
+  }
+  .cover {
+    width: 100%;
+    margin-bottom: 0;
+    border-radius: 24px;
+    box-shadow:
+      0 30px 60px -18px rgb(0 0 0 / 46%),
+      0 12px 24px -10px rgb(0 0 0 / 28%),
+      0 0 0 1px rgb(255 255 255 / 7%) inset;
+    animation: cover-enter 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+    :global(.pic) {
+      border-radius: 24px;
+    }
+  }
+  .radio-page.playing .cover {
+    animation:
+      cover-enter 0.55s cubic-bezier(0.22, 1, 0.36, 1) both,
+      cover-breathe 5.2s ease-in-out 0.6s infinite alternate;
+  }
+  @keyframes cover-enter {
+    from {
+      opacity: 0;
+      transform: scale(0.93) translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+    }
+  }
+  @keyframes cover-breathe {
+    from {
+      transform: scale(1.01);
+      box-shadow:
+        0 30px 60px -18px rgb(0 0 0 / 42%),
+        0 10px 24px -10px rgb(0 0 0 / 24%),
+        0 0 0 1px rgb(255 255 255 / 7%) inset;
+    }
+    to {
+      transform: scale(1.024);
+      box-shadow:
+        0 36px 74px -18px color-mix(in srgb, var(--amb-b) 85%, transparent),
+        0 12px 28px -10px rgb(0 0 0 / 26%),
+        0 0 0 1px rgb(255 255 255 / 9%) inset;
+    }
+  }
+  .info {
+    margin-top: 14px;
+    .track-meta {
+      animation: meta-enter 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .name {
+      font-size: 21px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+      line-height: 1.28;
+    }
+    .singer {
+      margin-top: 5px;
+      font-size: 13px;
+      letter-spacing: 0.005em;
+    }
+    .time {
+      margin-top: 6px;
+      font-size: 11px;
+      letter-spacing: 0.03em;
+      opacity: 0.72;
+    }
+    .reason {
+      margin-top: 6px;
+      font-size: 11px;
+      opacity: 0.78;
+    }
+  }
+  @keyframes meta-enter {
+    from {
+      opacity: 0;
+      transform: translateY(7px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  .heartbeat-chip {
+    margin-top: 12px;
+    padding: 6px 14px;
+    font-size: 12px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 8%);
+    -webkit-backdrop-filter: blur(16px) saturate(150%);
+    backdrop-filter: blur(16px) saturate(150%);
+    transition:
+      transform 0.16s ease,
+      background-color 0.2s ease,
+      color 0.2s ease;
+    &:active {
+      transform: scale(0.94);
+    }
+    &:hover {
+      color: var(--color-font);
+      border-color: color-mix(in srgb, var(--color-primary) 42%, transparent);
+      opacity: 1;
+    }
+  }
+  .lyric-box {
+    position: relative;
+    margin: 14px 0 12px;
+    min-height: 190px;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10%, #000 90%, transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 10%, #000 90%, transparent 100%);
+  }
+  /* 暂停视觉反馈：歌词变淡 + 中央播放提示，避免误触歌词暂停后毫无察觉 */
+  .lyric-box.paused .lyric-track {
+    opacity: 0.22;
+    filter: blur(0.4px);
+    transition:
+      opacity 0.25s ease,
+      filter 0.25s ease;
+  }
+  .lyric-paused-hint {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 2;
+    display: flex;
+    flex-flow: column nowrap;
+    gap: 10px;
+    align-items: center;
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+    animation: paused-hint-in 0.25s ease both;
+  }
+  .lyric-paused-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 58px;
+    height: 58px;
+    color: var(--color-font);
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: 50%;
+    box-shadow: var(--glass-shadow);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    backdrop-filter: blur(22px) saturate(160%);
+    animation: paused-hint-pulse 1.8s ease-in-out infinite;
+  }
+  .lyric-paused-text {
+    padding: 5px 13px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--color-font);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: 999px;
+    box-shadow: var(--glass-shadow);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    backdrop-filter: blur(22px) saturate(160%);
+  }
+  @keyframes paused-hint-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, -50%) scale(0.88);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1);
+    }
+  }
+  @keyframes paused-hint-pulse {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.06);
+    }
+  }
+  .lyric-track {
+    gap: 10px;
+    padding: clamp(84px, 34%, 170px) 0;
+  }
+  .lyric-line {
+    flex: none;
+    font-size: 15px;
+    letter-spacing: 0.01em;
+    opacity: 0.55;
+    transition:
+      color 0.35s ease,
+      opacity 0.35s ease,
+      transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+    &.prev,
+    &.next {
+      opacity: 0.72;
+    }
+    &.far-prev,
+    &.far-next {
+      font-size: 12px;
+      opacity: 0.3;
+    }
+    &.current {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--color-font);
+      transform: scale(1.02);
+      text-shadow: 0 2px 24px color-mix(in srgb, var(--amb-b) 60%, transparent);
+    }
+  }
+  .dock {
+    flex: none;
+    width: min(100%, 440px);
+    padding: 10px 16px 6px;
+    margin-top: 0;
+    margin-bottom: 14px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: 30px;
+    box-shadow: var(--glass-shadow);
+    -webkit-backdrop-filter: blur(24px) saturate(170%);
+    backdrop-filter: blur(24px) saturate(170%);
+  }
+  .dock .actions {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    align-items: end;
+    width: 100%;
+    margin: 0;
+  }
+  .dock .act-btn {
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    &:active {
+      transform: scale(0.9);
+    }
+    .icon {
+      height: 40px;
+      font-size: 23px;
+    }
+    .label {
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+    }
+  }
+  .dock .heart-btn :global(.music-heart-btn) {
+    display: flex;
+    align-items: center;
+    height: 40px;
+  }
+  .dock .heart-btn :global(.btn) {
+    --size: 38px !important;
+    width: 38px !important;
+    height: 38px !important;
+    padding: 4px !important;
+    font-size: 23px !important;
+  }
+  .dock .extra-links {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 4px;
+    justify-content: space-between;
+    width: 100%;
+    padding-top: 7px;
+    margin-top: 6px;
+    border-top: 1px solid color-mix(in srgb, var(--color-font) 9%, transparent);
+  }
+  .dock .extra-link {
+    flex: none;
+    padding: 2px;
+    font-size: 11px;
+    white-space: nowrap;
+    opacity: 0.72;
+    transition:
+      opacity 0.2s ease,
+      color 0.2s ease;
+    &:active {
+      opacity: 0.45;
+    }
+  }
+  @media (max-width: 380px) {
+    .dock {
+      padding-right: 12px;
+      padding-left: 12px;
+    }
+    .dock .extra-links {
+      gap: 2px;
+    }
+    .dock .extra-link {
+      padding: 2px 0;
+      font-size: 10px;
+    }
+  }
+  .radio-page.heartbeat-page {
+    background:
+      radial-gradient(120% 55% at 50% 0%, rgb(255 92 138 / 16%), transparent 70%),
+      var(--color-content-background);
+    .ambient-blob.hb {
+      top: 4%;
+      right: -30vmax;
+      bottom: auto;
+      width: 64vmax;
+      height: 64vmax;
+      background: radial-gradient(circle at 50% 50%, rgb(255 92 138 / 42%), transparent 68%);
+      filter: blur(60px);
+      animation-duration: 11s;
+    }
+    .cover {
+      box-shadow:
+        0 30px 70px -16px rgb(255 92 138 / 42%),
+        0 12px 24px -10px rgb(0 0 0 / 26%),
+        0 0 0 1px rgb(255 255 255 / 8%) inset;
+    }
+    .hb-mini {
+      padding: 5px 11px;
+      font-size: 11px;
+      color: var(--hb-accent);
+      background: color-mix(in srgb, #ff5c8a 14%, transparent);
+      border: 1px solid color-mix(in srgb, #ff5c8a 32%, transparent);
+      border-radius: 999px;
+      box-shadow: 0 4px 14px rgb(255 92 138 / 14%);
+      -webkit-backdrop-filter: blur(14px);
+      backdrop-filter: blur(14px);
+    }
+  }
+  .hb-particles {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+    i {
+      position: absolute;
+      bottom: -24px;
+      width: 9px;
+      height: 9px;
+      background: radial-gradient(circle at 35% 35%, #ffb3c8, rgb(255 92 138 / 0%) 72%);
+      border-radius: 50%;
+      opacity: 0;
+      animation: hb-rise 10s linear infinite;
+      &:nth-child(1) {
+        left: 8%;
+        animation-delay: 0s;
+      }
+      &:nth-child(2) {
+        left: 24%;
+        width: 6px;
+        height: 6px;
+        animation-delay: 2.4s;
+      }
+      &:nth-child(3) {
+        left: 42%;
+        animation-delay: 4.8s;
+      }
+      &:nth-child(4) {
+        left: 58%;
+        width: 7px;
+        height: 7px;
+        animation-delay: 1.2s;
+      }
+      &:nth-child(5) {
+        left: 74%;
+        animation-delay: 6.2s;
+      }
+      &:nth-child(6) {
+        left: 88%;
+        width: 6px;
+        height: 6px;
+        animation-delay: 3.4s;
+      }
+    }
+  }
+  @keyframes hb-rise {
+    0% {
+      transform: translateY(0) scale(0.6);
+      opacity: 0;
+    }
+    12% {
+      opacity: 0.9;
+    }
+    100% {
+      transform: translateY(-96vh) scale(1.1);
+      opacity: 0;
+    }
+  }
+  @media (min-width: 901px) {
+    .content {
+      flex-flow: row nowrap;
+      gap: clamp(40px, 5vw, 86px);
+      align-items: center;
+      justify-content: center;
+      padding: 10px 44px calc(20px + env(safe-area-inset-bottom, 0px));
+    }
+    .col-left {
+      width: clamp(250px, 27vw, 330px);
+      padding: 18px 18px 16px;
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 30px;
+      box-shadow: var(--glass-shadow);
+      -webkit-backdrop-filter: blur(24px) saturate(170%);
+      backdrop-filter: blur(24px) saturate(170%);
+    }
+    .cover-wrap {
+      width: 100%;
+    }
+    .info {
+      margin-top: 16px;
+      .name {
+        font-size: 23px;
+      }
+      .singer {
+        font-size: 14px;
+      }
+    }
+    .col-right {
+      display: flex;
+      flex: 1 1 auto;
+      flex-flow: column nowrap;
+      align-items: center;
+      width: auto;
+      max-width: 640px;
+      min-height: 0;
+      max-height: 100%;
+      align-self: stretch;
+      justify-content: center;
+    }
+    .lyric-box {
+      width: 100%;
+      min-height: 0;
+      margin: 0 0 12px;
+    }
+    .lyric-track {
+      gap: 13px;
+      padding: clamp(120px, 34%, 200px) 0;
+    }
+    .lyric-line {
+      font-size: 17px;
+      &.current {
+        font-size: 28px;
+      }
+    }
+    .dock {
+      width: 100%;
+      max-width: 560px;
+      margin-bottom: 8px;
+    }
+    .dock .act-btn .icon {
+      height: 46px;
+      font-size: 25px;
+    }
+    .dock .act-btn .label {
+      font-size: 12px;
+    }
+    .dock .heart-btn :global(.music-heart-btn) {
+      height: 46px;
+    }
+    .dock .heart-btn :global(.btn) {
+      --size: 44px !important;
+      width: 44px !important;
+      height: 44px !important;
+      font-size: 25px !important;
+    }
+  }
+  @media (max-width: 900px) and (max-height: 720px) {
+    .content {
+      padding-top: 0;
+      padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    }
+    .cover-wrap {
+      width: min(40vw, 156px);
+    }
+    .info {
+      margin-top: 10px;
+      .name {
+        font-size: 17px;
+      }
+    }
+    .lyric-box {
+      margin: 8px 0;
+      min-height: 120px;
+    }
+    .lyric-track {
+      gap: 4px;
+      padding: 44px 0;
+    }
+    .lyric-line.current {
+      font-size: 17px;
+    }
+    .dock {
+      padding: 8px 12px 4px;
+      margin-bottom: 8px;
+    }
+    .dock .act-btn .icon {
+      height: 34px;
+      font-size: 20px;
+    }
+    .dock .heart-btn :global(.music-heart-btn) {
+      height: 34px;
+    }
+    .dock .heart-btn :global(.btn) {
+      --size: 32px !important;
+      width: 32px !important;
+      height: 32px !important;
+      font-size: 20px !important;
+    }
+    .dock .extra-links {
+      padding-top: 5px;
+      margin-top: 4px;
+    }
+  }
+  @media (min-width: 901px) and (max-height: 640px) {
+    .col-left {
+      width: clamp(210px, 30vh, 270px);
+      padding: 14px;
+    }
+    .cover-wrap {
+      width: 100%;
+    }
+    .lyric-track {
+      padding: clamp(80px, 26%, 130px) 0;
+      gap: 8px;
+    }
+    .lyric-line.current {
+      font-size: 21px;
+    }
+    .dock {
+      padding: 8px 14px 4px;
+      margin-bottom: 4px;
+    }
+    .dock .act-btn .icon {
+      height: 38px;
+      font-size: 22px;
+    }
+  }
+  /* ---- 心动模式专属：极光 + 雷达脉冲 + 线索可视化 ---- */
+  .hb-aurora {
+    position: absolute;
+    inset: -25%;
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0.5;
+    background: conic-gradient(
+      from 0deg at 50% 32%,
+      transparent 0deg,
+      rgb(255 92 138 / 34%) 46deg,
+      transparent 96deg,
+      rgb(168 85 247 / 26%) 168deg,
+      transparent 222deg,
+      rgb(255 120 190 / 28%) 292deg,
+      transparent 360deg
+    );
+    filter: blur(64px);
+    animation: hb-aurora-spin 26s linear infinite;
+  }
+  @keyframes hb-aurora-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .heartbeat-page .cover-wrap::after {
+    position: absolute;
+    inset: -12%;
+    z-index: -1;
+    pointer-events: none;
+    content: '';
+    border: 1px solid rgb(255 92 138 / 38%);
+    border-radius: 50%;
+    animation: hb-radar 3.2s ease-out infinite;
+  }
+  @keyframes hb-radar {
+    0% {
+      transform: scale(0.86);
+      opacity: 0.85;
+    }
+    100% {
+      transform: scale(1.2);
+      opacity: 0;
+    }
+  }
+  .clue-card {
+    padding: 12px 12px 10px;
+    margin: 8px 0;
+    background: color-mix(in srgb, var(--color-content-background) 66%, transparent);
+    border: 1px solid color-mix(in srgb, var(--color-font) 10%, transparent);
+    border-radius: 16px;
+    box-shadow: 0 8px 20px rgb(0 0 0 / 8%);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
+    backdrop-filter: blur(18px) saturate(150%);
+  }
+  .clue-head {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .clue-title {
+    display: flex;
+    flex: 1;
+    gap: 5px;
+    align-items: center;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .clue-pulse {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    background: #ff5c8a;
+    border-radius: 50%;
+    box-shadow: 0 0 0 0 rgb(255 92 138 / 55%);
+    animation: clue-pulse 1.8s ease-out infinite;
+  }
+  @keyframes clue-pulse {
+    0% {
+      box-shadow: 0 0 0 0 rgb(255 92 138 / 55%);
+    }
+    100% {
+      box-shadow: 0 0 0 8px rgb(255 92 138 / 0%);
+    }
+  }
+  .clue-viz {
+    display: flex;
+    flex-flow: column nowrap;
+    gap: 6px;
+    margin-top: 9px;
+  }
+  .clue-bar-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .clue-viz-label {
+    flex: none;
+    width: 34px;
+    font-size: 10px;
+    color: var(--color-font-label);
+    opacity: 0.8;
+  }
+  .clue-viz-num {
+    flex: none;
+    min-width: 40px;
+    font-size: 10px;
+    color: var(--color-font-label);
+    text-align: right;
+    opacity: 0.8;
+  }
+  .clue-bar {
+    position: relative;
+    flex: 1;
+    height: 5px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--color-font) 10%, transparent);
+    border-radius: 999px;
+    > span {
+      display: block;
+      height: 100%;
+      background: linear-gradient(90deg, #ff5c8a, #ff9bb8);
+      border-radius: inherit;
+      transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    &.contrib > span {
+      background: linear-gradient(90deg, #a855f7, #d8b4fe);
     }
   }
 </style>

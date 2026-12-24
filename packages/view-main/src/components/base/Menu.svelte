@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type MenuItem<T extends string> = Readonly<{ action: T; label: string; disabled?: boolean }>
+  export type MenuItem<T extends string> = Readonly<{ action: T; label: string; disabled?: boolean; checked?: boolean }>
   export type MenuList<T extends string> = Readonly<Array<MenuItem<T> | null>>
   export interface Position {
     x: number
@@ -88,6 +88,7 @@
         {#if item}
           <button
             class="menu-item"
+            class:checked={item.checked}
             disabled={item.disabled}
             tabindex="0"
             aria-label={item.label}
@@ -96,7 +97,7 @@
               menuClick(item)
             }}
           >
-            {item.label}
+            {item.label}{#if item.checked}<span class="check" aria-hidden="true">✓</span>{/if}
           </button>
         {:else}
           <span class="hr"></span>
@@ -165,6 +166,15 @@
       &:hover {
         background: none !important;
       }
+    }
+
+    &.checked {
+      font-weight: 600;
+      color: var(--color-primary);
+    }
+    .check {
+      margin-left: 10px;
+      font-size: 12px;
     }
   }
   .hr {

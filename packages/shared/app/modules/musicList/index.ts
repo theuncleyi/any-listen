@@ -21,6 +21,7 @@ import {
   sortLocalListMusics,
   syncLocalList,
 } from './localListProvider'
+export { localLibraryAction } from './localLibrary'
 
 let dbService: DBSeriveTypes
 let scrollInfo: Map<string, number>
@@ -37,6 +38,11 @@ export const initMusicList = async (
   getScrollInfo = _getScrollInfo
   saveScrollInfo = _saveScrollInfo
   await initLocalListProvider()
+  try {
+    await musicListEvent.loveSyncMerge()
+  } catch (err) {
+    console.warn('[love sync] init merge failed:', err)
+  }
 }
 
 export const getAllUserLists = async () => {
@@ -44,6 +50,13 @@ export const getAllUserLists = async () => {
 }
 
 export const getListMusics = async (listId: string) => {
+  if (listId === LIST_IDS.LOVE) {
+    try {
+      await musicListEvent.loveSyncMerge()
+    } catch (err) {
+      console.warn('[love sync] merge failed:', err)
+    }
+  }
   return dbService.getListMusics(listId)
 }
 

@@ -174,57 +174,54 @@ const updateItem = (item: AnyListen.Download.ListItem) => {
   void workers.dbService.downloadInfoUpdate([item])
 }
 
-const markStaleTasksError = async () => {
-  const list = await workers.dbService.getDownloadList()
-  const stale = list.filter((item) => item.status === 'run' || item.status === 'waiting')
-  if (!stale.length) return
-  for (const item of stale) {
-    item.status = 'error'
-    item.statusText = 'interrupted'
+const findActiveDuplicate = (fileName: string): AnyListen.Download.ListItem | null => {
+  const targetBase = path.basename(fileName).replace(/\.[^.]+$/, '').toLowerCase()
+  for (const record of tasks.values()) {
+    const base = path.basename(record.item.metadata.fileName).replace(/\.[^.]+$/, '').toLowerCase()
+    if (base === targetBase) return record.item
   }
-  void workers.dbService.downloadInfoUpdate(stale)
+  return null
 }
 
-const init = () => {
-  if (inited) return
-  inited = true
-  void markStaleTasksError()
-}
-
-export const getDownloadList = (): Promise<AnyListen.Download.ListItem[]> => {
-  init()
-  return workers.dbService.getDownloadList()
-}
-
-export const downloadMusic = async (
-  musicInfo: AnyListen.Music.MusicInfoOnline,
-  quality: string,
-  folder?: string,
-  targetDir?: string
-): Promise<string> => {
-  init()
-  const urlInfo = await resolveMusicUrl(musicInfo, quality)
-  const downloadUrl = buildDownloadUrl(urlInfo.url)
-  const savePath = await ensureSavePath()
-  let saveDir: string
-  if (targetDir) {
-    // web 端只允许写入下载目录内
-    const target = path.resolve(targetDir)
-    const base = path.resolve(savePath)
-    if (target !== base && !target.startsWith(base + path.sep)) throw new Error('invalid target dir')
-    const stat = await fs.stat(target).catch(() => null)
-    if (!stat?.isDirectory()) throw new Error('invalid target dir')
-    saveDir = target
-  } else {
-    saveDir = resolveTargetDir(savePath, folder)
+// 下载前查重：下载目录根目录和各分类文件夹里已有同名歌曲文件时直接提示，避免重复下载
+const findExistingDownload = async (savePath: string, fileName: string): Promise<string | null> => {
+  const targetBase = path.basename(fileName).replace(/\.[^.]+$/, '').toLowerCase()
+  const checkDir = async (dir: string, rel: string): Promise<string | null> => {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      if (entry.name.startsWith('.') || entry.name.endsWith('.tmp')) continue
+      const base = entry.name.replace(/\.[^.]+$/, '').toLowerCase()
+      if (base === targetBase) return rel ? `${rel}/${entry.name}` : entry.name
+    }
+    return null
   }
-  await fs.mkdir(saveDir, { recursive: true })
-  const item = buildListItem(musicInfo, urlInfo.quality, folder)
+  const rootHit = await checkDir(savePath, '')
+  if (rootHit) return rootHit
+  const dirs = await fs.readdir(savePath, { withFileTypes: true }).catch(() => [])
+  for (const entry of dirs) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const hit = await checkDir(path.join(savePath, entry.name), entry.name)
+    if (hit) return hit
+  }
+  return null
+}
+
+const startDownloadTask = async (item: AnyListen.Download.ListItem, presetUrl?: string): Promise<void> => {
+  const musicInfo = item.metadata.musicInfo as AnyListen.Music.MusicInfoOnline
+  let downloadUrl = presetUrl
+  if (!downloadUrl) {
+    const urlInfo = await resolveMusicUrl(musicInfo, item.metadata.quality)
+    assertDecodableAudioUrl(urlInfo.url)
+    downloadUrl = buildDownloadUrl(urlInfo.url)
+    item.metadata.quality = urlInfo.quality
+  }
+  if (!item.metadata.filePath) throw new Error('missing file path')
+  await fs.mkdir(path.dirname(item.metadata.filePath), { recursive: true })
   item.metadata.url = downloadUrl
-  item.metadata.filePath = path.join(saveDir, item.metadata.fileName)
-
-  const addMusicLocationType = appState.appSetting['list.addMusicLocationType']
-  void workers.dbService.downloadInfoSave([item], addMusicLocationType)
+  item.status = 'run'
+  item.statusText = ''
+  updateItem(item)
   sendAction({ action: 'start', data: item })
 
   const task = createDownload({
@@ -282,6 +279,69 @@ export const downloadMusic = async (
     },
   })
   tasks.set(item.id, { task, item })
+}
+
+// 服务重启后：未完成的任务自动续传（利用已下载的半截文件断点续传），不再直接标成失败
+const resumeInterruptedTasks = async () => {
+  const list = await workers.dbService.getDownloadList().catch(() => [])
+  for (const item of list) {
+    if (item.status !== 'run' && item.status !== 'waiting') continue
+    if (!item.metadata?.musicInfo || !item.metadata?.filePath) continue
+    item.status = 'waiting'
+    item.statusText = ''
+    updateItem(item)
+    sendAction({ action: 'progress', data: item })
+    void startDownloadTask(item).catch((err: Error) => {
+      item.status = 'error'
+      item.statusText = err.message || 'resume failed'
+      updateItem(item)
+      sendAction({ action: 'error', data: item })
+    })
+  }
+}
+
+const init = () => {
+  if (inited) return
+  inited = true
+  void resumeInterruptedTasks()
+}
+
+export const getDownloadList = (): Promise<AnyListen.Download.ListItem[]> => {
+  init()
+  return workers.dbService.getDownloadList()
+}
+
+export const downloadMusic = async (
+  musicInfo: AnyListen.Music.MusicInfoOnline,
+  quality: string,
+  folder?: string,
+  targetDir?: string
+): Promise<string> => {
+  init()
+  const savePath = await ensureSavePath()
+  let saveDir: string
+  if (targetDir) {
+    // web 端只允许写入下载目录内
+    const target = path.resolve(targetDir)
+    const base = path.resolve(savePath)
+    if (target !== base && !target.startsWith(base + path.sep)) throw new Error('invalid target dir')
+    const stat = await fs.stat(target).catch(() => null)
+    if (!stat?.isDirectory()) throw new Error('invalid target dir')
+    saveDir = target
+  } else {
+    saveDir = resolveTargetDir(savePath, folder)
+  }
+  await fs.mkdir(saveDir, { recursive: true })
+  const item = buildListItem(musicInfo, quality, folder)
+  const activeDuplicate = findActiveDuplicate(item.metadata.fileName)
+  if (activeDuplicate) throw new Error(`该歌曲正在下载中：${activeDuplicate.metadata.fileName}`)
+  const existing = await findExistingDownload(savePath, item.metadata.fileName)
+  if (existing) throw new Error(`已存在相同歌曲：${existing}`)
+  item.metadata.filePath = path.join(saveDir, item.metadata.fileName)
+  const addMusicLocationType = appState.appSetting['list.addMusicLocationType']
+  void workers.dbService.downloadInfoSave([item], addMusicLocationType)
+  sendAction({ action: 'start', data: item })
+  await startDownloadTask(item)
   return item.id
 }
 
@@ -294,9 +354,27 @@ export const pauseDownload = (id: string) => {
   sendAction({ action: 'pause', data: record.item })
 }
 
-export const resumeDownload = (id: string) => {
+export const resumeDownload = async (id: string) => {
   const record = tasks.get(id)
-  if (!record) return
+  if (!record) {
+    // 服务重启/失败后任务不在内存里：从数据库取回任务并断点续传（失败任务也可重试）
+    const list = await workers.dbService.getDownloadList().catch(() => [])
+    const item = list.find((entry) => entry.id === id)
+    if (!item || !item.metadata?.musicInfo || !item.metadata?.filePath) return
+    item.status = 'waiting'
+    item.statusText = ''
+    updateItem(item)
+    sendAction({ action: 'resume', data: item })
+    try {
+      await startDownloadTask(item)
+    } catch (err) {
+      item.status = 'error'
+      item.statusText = (err as Error).message || 'retry failed'
+      updateItem(item)
+      sendAction({ action: 'error', data: item })
+    }
+    return
+  }
   void record.task.start()
   record.item.status = 'run'
   updateItem(record.item)

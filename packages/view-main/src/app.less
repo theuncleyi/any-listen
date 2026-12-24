@@ -2,6 +2,8 @@
 
 html {
   height: 100vh;
+  height: 100dvh;
+  overscroll-behavior: none;
 
   &.desktop {
     &.transparent:not(.fullscreen) {
@@ -90,6 +92,7 @@ html {
 
 body {
   height: 100%;
+  overscroll-behavior: none;
 
   * {
     outline-color: var(--color-primary-dark-100-alpha-500);
@@ -186,3 +189,34 @@ body {
 //     opacity: 0.2;
 //   }
 // }
+
+@media (pointer: coarse) {
+  * {
+    -webkit-touch-callout: none;
+  }
+  #root {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  input,
+  textarea {
+    -webkit-user-select: auto;
+    user-select: auto;
+  }
+}
+
+@media (max-width: 900px) {
+  html.web.fullscreen {
+    min-width: 0;
+    min-height: 0;
+  }
+  html.web:not(.fullscreen) {
+    padding: 0;
+
+    #body,
+    #root {
+      border-radius: 0;
+      box-shadow: none;
+    }
+  }
+}

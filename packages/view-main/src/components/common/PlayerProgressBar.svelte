@@ -67,7 +67,8 @@
 
   onMount(() => {
     document.addEventListener('mousemove', handleMsMove)
-    document.addEventListener('touchmove', handleTouchMove)
+    // 需要 passive: false 才能 preventDefault 阻止拖动进度条时页面跟着滚动
+    document.addEventListener('touchmove', handleTouchMove, { passive: false })
     document.addEventListener('mouseup', handleMsUp)
     document.addEventListener('touchend', handleMsUp)
     const unsub = onActivePlayProgressTransition(() => {
@@ -127,6 +128,7 @@
     height: 100%;
     contain: strict;
     cursor: pointer;
+    touch-action: none;
   }
   .progress-bar {
     position: absolute;

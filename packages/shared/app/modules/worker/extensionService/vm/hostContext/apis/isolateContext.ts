@@ -10,7 +10,8 @@ import { sendIsolateContextMessage } from '../preloadFuncs'
 import { contextState } from '../state'
 
 const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
-  const MAX_ISOLATE_CONTEXTS = 5
+  // 调高每个扩展可同时加载的 isolate 上下文数，允许多个音源插件同时在线
+  const MAX_ISOLATE_CONTEXTS = 10
 
   const timeouts = new Map<string, Map<string, ['timeout' | 'interval', NodeJS.Timeout]>>()
   const DIR_PREFIXES = [EXTENSION.storageDirPrefix, EXTENSION.extensionDirPrefix] as const

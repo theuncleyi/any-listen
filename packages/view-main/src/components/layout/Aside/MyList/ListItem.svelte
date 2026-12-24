@@ -5,6 +5,9 @@
   import { location, push, query, replace } from '@/plugins/routes'
   import { useFetchingListStatus, useListCover } from '@/modules/musicLibrary/reactive.svelte'
   import { LIST_PIC_ICON } from '@/shared/constants'
+  import { LIST_IDS } from '@any-listen/common/constants'
+  import ArtistSubList from './ArtistSubList.svelte'
+  import RatingSubList from './RatingSubList.svelte'
   // console.log(querystring)
   let {
     listInfo,
@@ -23,7 +26,22 @@
 
   const listCover = useListCover(listInfo)
 
+  const isFolderTreeList = $derived(
+    listInfo.type === 'local' && (listInfo.meta.folderTreeRoot === true || listInfo.meta.folderTreeRootId != null)
+  )
+
+  let artistExpanded = $state(false)
+  let ratingExpanded = $state(false)
+
   const handleSelect = () => {
+    if (listInfo.id === LIST_IDS.ARTIST) {
+      artistExpanded = !artistExpanded
+      return
+    }
+    if (listInfo.id === LIST_IDS.RATING) {
+      ratingExpanded = !ratingExpanded
+      return
+    }
     const url = `/library?id=${listInfo.id}`
     if ($location == '/library') {
       void replace(url)
@@ -35,7 +53,10 @@
 
 <div
   class="container"
-  class:active={$query.id == listInfo.id || active}
+  class:active={$query.id == listInfo.id ||
+    active ||
+    (listInfo.id === LIST_IDS.ARTIST && $location == '/artist') ||
+    (listInfo.id === LIST_IDS.RATING && $location == '/rating')}
   class:fetching={fetching.val}
   role="button"
   aria-label={listInfo.name}
@@ -56,7 +77,10 @@
   {oncontextmenu}
 >
   <div class="left" style={picStyle}>
-    <Image src={listCover.val} icon={LIST_PIC_ICON[listInfo.id as keyof typeof LIST_PIC_ICON]} />
+    <Image
+      src={isFolderTreeList ? null : listCover.val}
+      icon={isFolderTreeList ? 'folder' : LIST_PIC_ICON[listInfo.id as keyof typeof LIST_PIC_ICON]}
+    />
   </div>
   <div class="right">
     <span>{listInfo.name}</span>
@@ -65,7 +89,17 @@
       <!-- <span><SvgIcon name="headphones" /> {listInfo.meta.playCount}</span> -->
     </div>
   </div>
+  {#if listInfo.id === LIST_IDS.ARTIST || listInfo.id === LIST_IDS.RATING}
+    <div class="expand-icon" class:expanded={listInfo.id === LIST_IDS.ARTIST ? artistExpanded : ratingExpanded}>
+      <SvgIcon name="right" />
+    </div>
+  {/if}
 </div>
+{#if listInfo.id === LIST_IDS.ARTIST && artistExpanded}
+  <ArtistSubList />
+{:else if listInfo.id === LIST_IDS.RATING && ratingExpanded}
+  <RatingSubList />
+{/if}
 
 <style lang="less">
   .container {
@@ -136,5 +170,19 @@
     gap: 12px;
     font-size: 12px;
     color: var(--color-300);
+  }
+
+  .expand-icon {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    color: var(--color-400);
+    transition: transform 0.2s ease;
+
+    &.expanded {
+      transform: rotate(90deg);
+    }
   }
 </style>

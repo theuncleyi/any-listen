@@ -15,8 +15,20 @@ export const initNotify = () => {
   })
 }
 
+let lastNotifyMessage = ''
+let lastNotifyAt = 0
 export const showNotify = (message?: string, duration = 3, textSelect?: boolean) => {
   if (!message) return
+  // 过滤内部 worker 被销毁时抛出的无意义 "destroy" 错误提示
+  if (/\bdestroy\b/i.test(message)) {
+    console.warn('[notify] suppressed internal error:', message)
+    return
+  }
+  // 同一条提示 800ms 内只弹一次（避免同一错误被重复触发时叠两行）
+  const now = Date.now()
+  if (message === lastNotifyMessage && now - lastNotifyAt < 800) return
+  lastNotifyMessage = message
+  lastNotifyAt = now
   if (message.length > 1000) {
     message = `${message.substring(0, 1000)}...`
   }

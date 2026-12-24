@@ -122,6 +122,12 @@
     box-shadow: 0 1px 8px rgb(0 0 0 / 30%);
   }
 
+  @media (max-width: 900px), (pointer: coarse) {
+    .tips {
+      display: none;
+    }
+  }
+
   // :global(.tips-fade-enter-active),
   // :global(.tips-fade-leave-active) {
   //   transition: opacity 0.2s;

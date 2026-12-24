@@ -20,6 +20,10 @@ declare namespace AnyListen {
       syncTime: number
       usePolling?: boolean
       ignorePermissionErrors?: boolean
+      /** 标记为文件夹树根歌单 */
+      folderTreeRoot?: boolean
+      /** 子歌单指向所属文件夹树根歌单 id */
+      folderTreeRootId?: string
     }
     type SourceType = 'songlist' | 'topSongs' | 'search' | 'album'
     interface UserListInfoByOnlineMeta extends UserListInfoBaseMeta {
@@ -79,7 +83,19 @@ declare namespace AnyListen {
       type: 'default'
     }
 
-    type MyListInfo = MyDefaultListInfo | MyLoveListInfo | MyLastPlayListInfo | UserListInfo
+    interface MyArtistListInfo extends Omit<GeneralListInfo, 'type'> {
+      id: 'artist'
+      name: string
+      type: 'default'
+    }
+
+    interface MyRatingListInfo extends Omit<GeneralListInfo, 'type'> {
+      id: 'rating'
+      name: string
+      type: 'default'
+    }
+
+    type MyListInfo = MyDefaultListInfo | MyLoveListInfo | MyLastPlayListInfo | MyArtistListInfo | MyRatingListInfo | UserListInfo
 
     interface MyAllList {
       defaultList: MyDefaultListInfo

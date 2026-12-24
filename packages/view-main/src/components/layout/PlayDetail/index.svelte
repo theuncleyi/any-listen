@@ -11,13 +11,126 @@
   import { MODAL_CLASSNAMES } from '@/shared/constants'
   import { buildUrl, checkPicUrl } from '@any-listen/web'
   import { settingState } from '@/modules/setting/store/state'
-  import { musicInfo } from '@/modules/player/reactive.svelte'
+  import { musicInfo, playMusicInfo } from '@/modules/player/reactive.svelte'
   import { appState } from '@/modules/app/store/state'
+  import { setShowPlayDetail } from '@/modules/playDetail/store/action'
+  import { seekTo } from '@/modules/player/actions'
+  import { playerState } from '@/modules/player/store/state'
   let introend = $state(playDetailState.isShowPlayDetail)
   let bgSrc = $state<string>()
   const isDynamicBackground = useSettingValue('playDetail.isDynamicBackground')
+  const playerSkin = useSettingValue('player.skin')
+  const PLAYER_SKINS = ['gold', 'noir', 'jade', 'rose', 'dawn'] as const
+  $effect(() => {
+    const root = document.getElementById('root')
+    if (!root) return
+    const skin = playerSkin.val ?? 'gold'
+    for (const s of PLAYER_SKINS) root.classList.toggle(`player-skin-${s}`, skin === s)
+  })
   const hidePlayDtail = useHidePlayDtail()
   let domContainer: HTMLElement | null = $state(null)
+
+  let dragTracking = false
+  let dragActive = false
+  let dragStartY = 0
+  let dragStartX = 0
+  let dragDy = 0
+  let dragLastY = 0
+  let dragLastTime = 0
+  let dragVelocity = 0
+  let hSwipeTracking = false
+  let hSwipeDx = 0
+
+  const handleDetailTouchStart = (event: TouchEvent) => {
+    if (event.touches.length !== 1) return
+    const target = event.target
+    if (!(target instanceof Element)) return
+    if (target.closest('button, a, input, textarea')) return
+    if (!target.closest('.header, .left-info')) return
+    const touch = event.touches[0]
+    dragStartX = touch.clientX
+    dragStartY = touch.clientY
+    dragLastY = touch.clientY
+    dragLastTime = performance.now()
+    dragVelocity = 0
+    dragDy = 0
+    dragActive = false
+    dragTracking = true
+    hSwipeTracking = false
+    hSwipeDx = 0
+  }
+
+  const handleDetailTouchMove = (event: TouchEvent) => {
+    if (!dragTracking || event.touches.length !== 1 || !domContainer) return
+    const touch = event.touches[0]
+    const dy = touch.clientY - dragStartY
+    const dx = touch.clientX - dragStartX
+    if (!dragActive) {
+      if (!hSwipeTracking && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.25) hSwipeTracking = true
+      if (hSwipeTracking) {
+        hSwipeDx = dx
+        return
+      }
+      if (dy < 8 || dy < Math.abs(dx)) return
+      dragActive = true
+      domContainer.style.transition = 'none'
+    }
+    if (event.cancelable) event.preventDefault()
+    const now = performance.now()
+    const dt = now - dragLastTime
+    if (dt > 0) dragVelocity = (touch.clientY - dragLastY) / dt
+    dragLastY = touch.clientY
+    dragLastTime = now
+    dragDy = Math.max(0, dy)
+    domContainer.style.transform = `translateY(${dragDy}px)`
+  }
+
+  const handleDetailTouchEnd = () => {
+    if (!dragTracking) return
+    dragTracking = false
+    if (hSwipeTracking) {
+      hSwipeTracking = false
+      const dx = hSwipeDx
+      hSwipeDx = 0
+      // 左右滑快进 / 快退 15 秒
+      if (Math.abs(dx) > 50) {
+        const { nowPlayTime, maxPlayTime } = playerState.progress
+        const target = nowPlayTime + (dx < 0 ? 15 : -15)
+        seekTo(maxPlayTime ? Math.min(Math.max(0, maxPlayTime - 0.2), Math.max(0, target)) : Math.max(0, target))
+      }
+      return
+    }
+    if (!dragActive || !domContainer) return
+    dragActive = false
+    const el = domContainer
+    const shouldClose = dragDy > 90 || (dragVelocity > 0.5 && dragDy > 40)
+    if (shouldClose) {
+      // 清掉内联过渡，交给 out:fly 从当前位置继续缓动滑出
+      el.style.transition = ''
+      setShowPlayDetail(false)
+    } else {
+      el.style.transition = 'transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1)'
+      el.style.transform = 'translateY(0px)'
+      el.addEventListener(
+        'transitionend',
+        () => {
+          el.style.transition = ''
+          el.style.transform = ''
+        },
+        { once: true }
+      )
+    }
+  }
+
+  // Svelte 的 ontouchmove 是 passive，preventDefault 无效，会带着底层页面一起滚动；这里用非 passive 监听
+  $effect(() => {
+    const el = domContainer
+    if (!el || !$isShowPlayDetail) return
+    el.addEventListener('touchmove', handleDetailTouchMove, { passive: false })
+    return () => {
+      el.removeEventListener('touchmove', handleDetailTouchMove)
+    }
+  })
 
   const handlePic = (url?: string | null) => {
     if (url) {
@@ -42,6 +155,16 @@
   })
 
   let parentNode: HTMLElement | null | undefined = null
+  // 本地/已下载播放器开启时，把黑金主题变量挂到 #root：
+  // 播放列表 / 播放模式 / 睡眠定时等弹层都 Portal 到 #root，必须继承同一套黑金底色
+  $effect(() => {
+    const root = document.getElementById('root')
+    if (!root) return
+    const localOpen = !!$isShowPlayDetail && !!$playMusicInfo?.musicInfo?.isLocal
+    root.classList.toggle('local-player-theme', localOpen)
+    return () => root.classList.remove('local-player-theme')
+  })
+
   $effect(() => {
     if (!$isShowPlayDetail) {
       if (parentNode) {
@@ -67,9 +190,13 @@
     out:fly={{ y: '100%', opacity: 1, delay: 10 }}
     class="play-detail"
     class:dybg={bgSrc}
+    class:local-mode={!!$playMusicInfo?.musicInfo?.isLocal}
     role="alert"
     bind:this={domContainer}
     oncontextmenu={hidePlayDtail}
+    ontouchstart={handleDetailTouchStart}
+    ontouchend={handleDetailTouchEnd}
+    ontouchcancel={handleDetailTouchEnd}
     onintroend={() => {
       introend = true
     }}
@@ -102,6 +229,12 @@
     // border-left: 12px solid var(--color-primary-alpha-900);
     // will-change: transform;
 
+    // 顶部可下滑收起的区域禁用浏览器原生手势，避免拖动时底层页面跟着滚动/回弹
+    :global(.header),
+    :global(.left-info) {
+      touch-action: none;
+    }
+
     &.dybg {
       :global {
         * {
@@ -123,14 +256,19 @@
         }
       }
       .bg {
+        top: -40px;
+        left: -40px;
+        width: calc(100% + 80px);
+        height: calc(100% + 80px);
         background-size: 125% 125%;
+        // 用 filter 直接模糊背景图，避免 iOS 上 backdrop-filter 刷新时的闪烁
+        filter: blur(30px);
         &::before {
           background-color: var(--color-content-background);
           opacity: 0.7;
         }
         &::after {
           background-color: transparent;
-          backdrop-filter: blur(30px);
         }
       }
     }
@@ -163,6 +301,349 @@
       height: 100%;
       content: '';
       background-color: var(--color-main-background);
+    }
+  }
+  /* ---- 已下载 / 本地音乐：黑胶唱片 + 暖铜黑金主题 ---- */
+  :global(.play-detail.local-mode) {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    --color-content-background: #14110d;
+    --color-app-background: #0d0b08;
+    --color-main-background: #100d09;
+    --color-font: #f4ead8;
+    --color-font-label: #b7a68a;
+    --color-550: #8f8069;
+    --color-button-font: #f4ead8;
+    --color-primary: #d4a24c;
+    color: #f4ead8;
+    background:
+      radial-gradient(120% 80% at 50% 0%, rgb(212 162 76 / 16%), transparent 60%),
+      linear-gradient(180deg, #15110c 0%, #0c0a07 100%);
+  }
+  /* 弹层（Portal 到 #root）跟随黑金主题 */
+  :global(#root.local-player-theme) {
+    --color-content-background: #14110d;
+    --color-app-background: #0d0b08;
+    --color-main-background: #100d09;
+    --color-font: #f4ead8;
+    --color-font-label: #b7a68a;
+    --color-550: #8f8069;
+    --color-button-font: #f4ead8;
+    --color-primary: #d4a24c;
+    --color-primary-background-hover: rgb(212 162 76 / 14%);
+    --color-primary-background-active: rgb(212 162 76 / 24%);
+    --color-button-background-hover: rgb(212 162 76 / 14%);
+    --color-button-background-active: rgb(212 162 76 / 22%);
+  }
+  :global(.play-detail.local-mode .bg::before) {
+    background-color: #0d0b08;
+    opacity: 0.82;
+  }
+  :global(.play-detail.local-mode .bg::after) {
+    background-color: transparent;
+  }
+  :global(.play-detail.local-mode .left-info .cover) {
+    position: relative;
+    padding: 0;
+    overflow: visible;
+    contain: none;
+    background: transparent;
+    border-radius: 50%;
+    box-shadow: none;
+    opacity: 1;
+  }
+  :global(.play-detail.local-mode .left-info .cover .top-dot),
+  :global(.play-detail.local-mode .left-info .cover .bottom-dot) {
+    display: none;
+  }
+  :global(.play-detail.local-mode .left-info .cover .disc) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: repeating-radial-gradient(circle at 50% 50%, #1c1c1c 0 1.5px, #101010 1.5px 3.5px, #191919 3.5px 4.5px);
+    border-radius: 50%;
+    box-shadow:
+      0 0 0 1px rgb(212 162 76 / 26%) inset,
+      0 16px 34px -16px rgb(0 0 0 / 85%),
+      0 0 26px rgb(212 162 76 / 12%);
+    animation-duration: 14s;
+  }
+  /* 黑胶中心：专辑封面作为唱片标签，随唱片一起旋转 */
+  :global(.play-detail.local-mode .left-info .cover .disc .pic) {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 64% !important;
+    height: 64% !important;
+    object-fit: cover;
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    box-shadow:
+      0 0 0 2px rgb(212 162 76 / 46%),
+      0 0 0 4px rgb(10 8 6 / 80%),
+      0 4px 14px rgb(0 0 0 / 55%);
+  }
+  :global(.play-detail.local-mode .left-info .cover .disc-sheen) {
+    background: conic-gradient(
+      from 24deg,
+      transparent 0%,
+      rgb(255 255 255 / 10%) 12%,
+      transparent 24%,
+      transparent 54%,
+      rgb(255 255 255 / 7%) 66%,
+      transparent 78%
+    );
+  }
+  :global(.play-detail.local-mode .left-info .cover .disc-hole) {
+    display: none;
+  }
+  /* 唱臂支点 */
+  :global(.play-detail.local-mode .left-info .cover::before) {
+    position: absolute;
+    top: -15%;
+    right: -26%;
+    z-index: 3;
+    width: 15%;
+    height: 15%;
+    content: '';
+    background: radial-gradient(circle at 35% 35%, #f6dba2, #a87f42 72%);
+    border-radius: 50%;
+    box-shadow: 0 4px 10px rgb(0 0 0 / 45%);
+    pointer-events: none;
+  }
+  /* 唱臂 */
+  :global(.play-detail.local-mode .left-info .cover::after) {
+    position: absolute;
+    top: -2%;
+    right: -27%;
+    z-index: 2;
+    width: 40%;
+    height: 4.5%;
+    min-height: 3px;
+    content: '';
+    background: linear-gradient(90deg, #8a6a34, #e7c27a 55%, #b3894a);
+    border-radius: 999px;
+    box-shadow: 0 4px 10px rgb(0 0 0 / 45%);
+    transform: rotate(28deg);
+    transform-origin: 100% 50%;
+    pointer-events: none;
+  }
+  :global(.play-detail.local-mode .footer) {
+    color: #f4ead8;
+  }
+  /* 本地播放器：上一首/播放暂停/下一首统一图标大小 */
+  :global(.play-detail.local-mode .play-btns svg) {
+    width: 38px !important;
+    height: 38px !important;
+  }
+  :global(.play-detail.local-mode .middle-play-progress) {
+    color: #d8c7a8;
+  }
+  :global(.play-detail.local-mode .header .control-btn button) {
+    color: #d8c7a8;
+  }
+  /* ---- 本地播放器：手机端顶部整块（黑胶 + 曲目信息）史诗级视觉 ---- */
+  @media (max-width: 900px) {
+    :global(.play-detail.local-mode .left-info) {
+      box-sizing: border-box;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      align-items: center;
+      width: calc(100% - 24px);
+      max-width: calc(100% - 24px);
+      padding: 14px 18px 12px;
+      margin: 2px 12px 4px;
+      --content-width: 92px;
+      background:
+        radial-gradient(140% 170% at 6% 0%, rgb(212 162 76 / 20%), transparent 58%),
+        linear-gradient(155deg, rgb(38 31 22 / 94%), rgb(15 12 8 / 82%));
+      border: 1px solid rgb(212 162 76 / 22%);
+      border-radius: 24px;
+      box-shadow:
+        0 20px 44px -22px rgb(0 0 0 / 88%),
+        0 1px 0 rgb(255 255 255 / 5%) inset;
+      -webkit-backdrop-filter: blur(16px) saturate(135%);
+      backdrop-filter: blur(16px) saturate(135%);
+    }
+    :global(.play-detail.local-mode .left-info .info) {
+      gap: 2px;
+    }
+    :global(.play-detail.local-mode .left-info .info > p:first-child) {
+      font-size: 19px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: #f7eee0;
+      letter-spacing: -0.01em;
+      text-shadow: 0 2px 18px rgb(0 0 0 / 60%);
+    }
+    :global(.play-detail.local-mode .left-info .info > p:nth-child(2)) {
+      font-size: 13px;
+      color: #c9b592;
+    }
+    :global(.play-detail.local-mode .left-info .info .local-badges) {
+      display: flex;
+      gap: 5px;
+      margin-top: 5px;
+    }
+    :global(.play-detail.local-mode .left-info .info .rating-row) {
+      gap: 4px;
+      margin-top: 4px;
+      white-space: nowrap;
+    }
+    :global(.play-detail.local-mode .left-info .info .rating-row .star-rating) {
+      --star-size: 18px !important;
+    }
+    /* 心动模式按钮单独占一行、靠右，避免挤压标题与评分 */
+    :global(.play-detail.local-mode .left-info .mobile-heart) {
+      flex: 0 0 100%;
+      justify-content: flex-end;
+      padding-left: 0;
+      margin-top: -2px;
+    }
+    :global(.play-detail.local-mode .left-info .cover::before) {
+      top: -12%;
+      right: -20%;
+      width: 14%;
+      height: 14%;
+    }
+    :global(.play-detail.local-mode .left-info .cover::after) {
+      top: -1%;
+      right: -21%;
+      width: 36%;
+      height: 4%;
+      min-height: 2.5px;
+    }
+  }
+  /* ---- 播放器皮肤：黑金（默认）/ 暗夜 / 青玉 / 玫瑰 / 晨光 ---- */
+  :global(#root.player-skin-noir.local-player-theme),
+  :global(#root.player-skin-noir.local-player-theme .play-detail.local-mode) {
+    --color-content-background: #0b0f18;
+    --color-app-background: #070a10;
+    --color-main-background: #090d14;
+    --color-font: #e6edf7;
+    --color-font-label: #93a4bd;
+    --color-550: #6c7f99;
+    --color-button-font: #e6edf7;
+    --color-primary: #6ea8ff;
+    --color-primary-background-hover: rgb(110 168 255 / 14%);
+    --color-primary-background-active: rgb(110 168 255 / 24%);
+    --color-button-background-hover: rgb(110 168 255 / 14%);
+    --color-button-background-active: rgb(110 168 255 / 22%);
+    --skin-bg-top: #0e1524;
+    --skin-bg-bottom: #06080e;
+  }
+  :global(#root.player-skin-jade.local-player-theme),
+  :global(#root.player-skin-jade.local-player-theme .play-detail.local-mode) {
+    --color-content-background: #0c1412;
+    --color-app-background: #08100e;
+    --color-main-background: #0a120f;
+    --color-font: #e8f3ec;
+    --color-font-label: #9db5a8;
+    --color-550: #74897d;
+    --color-button-font: #e8f3ec;
+    --color-primary: #4cc9a4;
+    --color-primary-background-hover: rgb(76 201 164 / 14%);
+    --color-primary-background-active: rgb(76 201 164 / 24%);
+    --color-button-background-hover: rgb(76 201 164 / 14%);
+    --color-button-background-active: rgb(76 201 164 / 22%);
+    --skin-bg-top: #0f1c18;
+    --skin-bg-bottom: #070f0c;
+  }
+  :global(#root.player-skin-rose.local-player-theme),
+  :global(#root.player-skin-rose.local-player-theme .play-detail.local-mode) {
+    --color-content-background: #150d12;
+    --color-app-background: #0e080c;
+    --color-main-background: #110a0e;
+    --color-font: #f7e9f0;
+    --color-font-label: #c2a1b1;
+    --color-550: #947a87;
+    --color-button-font: #f7e9f0;
+    --color-primary: #ff7eb6;
+    --color-primary-background-hover: rgb(255 126 182 / 14%);
+    --color-primary-background-active: rgb(255 126 182 / 24%);
+    --color-button-background-hover: rgb(255 126 182 / 14%);
+    --color-button-background-active: rgb(255 126 182 / 22%);
+    --skin-bg-top: #1d1018;
+    --skin-bg-bottom: #0e080c;
+  }
+  :global(#root.player-skin-dawn.local-player-theme),
+  :global(#root.player-skin-dawn.local-player-theme .play-detail.local-mode) {
+    --color-content-background: #17130f;
+    --color-app-background: #100d0a;
+    --color-main-background: #13100c;
+    --color-font: #f7f0e4;
+    --color-font-label: #bfb29b;
+    --color-550: #958a76;
+    --color-button-font: #f7f0e4;
+    --color-primary: #ffb054;
+    --color-primary-background-hover: rgb(255 176 84 / 14%);
+    --color-primary-background-active: rgb(255 176 84 / 24%);
+    --color-button-background-hover: rgb(255 176 84 / 14%);
+    --color-button-background-active: rgb(255 176 84 / 22%);
+    --skin-bg-top: #211810;
+    --skin-bg-bottom: #100c08;
+  }
+  /* 背景与主色随皮肤变量变化（黑金保持原样） */
+  :global(#root.local-player-theme .play-detail.local-mode) {
+    color: var(--color-font);
+    background:
+      radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--color-primary) 16%, transparent), transparent 60%),
+      linear-gradient(180deg, var(--skin-bg-top, #15110c) 0%, var(--skin-bg-bottom, #0c0a07) 100%);
+  }
+  :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .footer),
+  :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .middle-play-progress),
+  :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .header .control-btn button) {
+    color: var(--color-font-label);
+  }
+  :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .left-info .cover .disc) {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--color-primary) 26%, transparent) inset,
+      0 16px 34px -16px rgb(0 0 0 / 85%),
+      0 0 26px color-mix(in srgb, var(--color-primary) 12%, transparent);
+  }
+  :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .left-info .cover .disc .pic) {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--color-primary) 46%, transparent),
+      0 0 0 4px rgb(10 8 6 / 80%),
+      0 4px 14px rgb(0 0 0 / 55%);
+  }
+  :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .left-info .cover::before) {
+    background: radial-gradient(
+      circle at 35% 35%,
+      color-mix(in srgb, var(--color-primary) 55%, #fff),
+      color-mix(in srgb, var(--color-primary) 85%, #000) 72%
+    );
+  }
+  :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .left-info .cover::after) {
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--color-primary) 60%, #000),
+      color-mix(in srgb, var(--color-primary) 80%, #fff) 55%,
+      color-mix(in srgb, var(--color-primary) 70%, #000)
+    );
+  }
+  @media (max-width: 900px) {
+    :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .left-info) {
+      background:
+        radial-gradient(140% 170% at 6% 0%, color-mix(in srgb, var(--color-primary) 20%, transparent), transparent 58%),
+        linear-gradient(
+          155deg,
+          color-mix(in srgb, var(--color-content-background) 94%, #fff 4%),
+          color-mix(in srgb, var(--color-app-background) 88%, transparent)
+        );
+      border: 1px solid color-mix(in srgb, var(--color-primary) 22%, transparent);
+    }
+    :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .left-info .info > p:first-child) {
+      color: var(--color-font);
+    }
+    :global(#root.local-player-theme:not(.player-skin-gold) .play-detail.local-mode .left-info .info > p:nth-child(2)) {
+      color: var(--color-font-label);
     }
   }
 </style>

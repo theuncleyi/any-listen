@@ -30,10 +30,11 @@ export default async (ctx: AnyListen.RequestContext, next: AnyListen.Next): Prom
       if (path.endsWith('/')) path += 'index.html'
       const filePath = joinPath(publicDir, path)
       if (filePath.startsWith(publicDir)) {
+        // sw.js 不能长缓存（否则 CDN/浏览器一直用旧 Service Worker，SW 修复永远发不出去）
         return sendFileStream(
           ctx,
           filePath,
-          path.endsWith('.html')
+          path.endsWith('.html') || path.endsWith('/sw.js')
             ? { noCache: true }
             : {
                 maxAge,

@@ -290,6 +290,29 @@
       }
     }
   }
+
+  @media (max-width: 900px) {
+    .lyric {
+      --play-detail-lrc-font-size: 1.2rem !important;
+      text-align: center !important;
+      padding: 0 4px;
+    }
+    .lyric :global(.line-content) {
+      padding-right: 6% !important;
+      padding-left: 6% !important;
+    }
+    .lrc-active-zoom :global(.line-content.active) {
+      transform: scale(1.08);
+    }
+    .lrc-active-zoom.text-left :global(.line-content),
+    .lrc-active-zoom.text-center :global(.line-content),
+    .lrc-active-zoom.text-right :global(.line-content) {
+      transform-origin: center !important;
+    }
+    .skip {
+      top: calc(46% - 1px);
+    }
+  }
   // .lyricSelectContent {
   //   position: absolute;
   //   left: 0;

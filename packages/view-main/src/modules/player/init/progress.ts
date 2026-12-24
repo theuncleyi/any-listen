@@ -30,28 +30,12 @@ const seekTo = (time: number) => {
 }
 
 const startBuffering = () => {
-  console.log('start t')
+  // 缓冲时不再自动向前 seek 跳过「卡住」的部分：那样会让切歌后前十几秒被跳过/无声。
+  // 现在只记录等待，卡死由 playErrorHandler 的加载超时处理。
   if (mediaBuffer.timeout) return
   mediaBuffer.timeout = setTimeout(() => {
     mediaBuffer.timeout = null
-    if (!playerState.playing) return
-    const currentTime = getCurrentTime()
-
-    mediaBuffer.playTime ||= currentTime
-    let skipTime = currentTime + getRandom(3, 6)
-    if (skipTime > playerState.progress.maxPlayTime) skipTime = (playerState.progress.maxPlayTime - currentTime) / 2
-    if (skipTime - mediaBuffer.playTime < 1 || playerState.progress.maxPlayTime - skipTime < 1) {
-      mediaBuffer.playTime = 0
-      if (settingState.setting['player.autoSkipOnError']) {
-        console.warn('buffering end')
-        void skipNext(true)
-      }
-      return
-    }
-    startBuffering()
-    setCurrentTime(skipTime)
-    console.log(mediaBuffer.playTime)
-    console.log(currentTime)
+    mediaBuffer.playTime = 0
   }, 3000)
 }
 const clearBufferTimeout = () => {
@@ -61,10 +45,12 @@ const clearBufferTimeout = () => {
   mediaBuffer.timeout = null
   mediaBuffer.playTime = 0
 }
-const setProgress = (time: number, maxTime?: number) => {
+const setProgress = (time: number, maxTime?: number, isRestore = false) => {
   if (!playerState.musicInfo.id) return
   console.log('setProgress', time, maxTime)
-  restorePlayTime = time
+  // 只有「启动时恢复上次进度」才记 restorePlayTime；用户拖动/快进/歌词跳转不能记，
+  // 否则之后每次缓冲恢复（playerPlaying）都会把音频拽回这个时间点，表现为反复循环同一小段
+  restorePlayTime = isRestore ? time : 0
   if (mediaBuffer.playTime) {
     clearBufferTimeout()
     mediaBuffer.playTime = time
@@ -147,10 +133,12 @@ export const initProgress = () => {
       )
       unregistered.add(
         playerEvent.on('musicChanged', () => {
-          // restorePlayTime = playProgress.nowPlayTime
-          seekTo((restorePlayTime = playerState.progress.nowPlayTime))
-          // setMaxplayTime(playProgress.maxPlayTime)
+          // 切歌：进度归零并清掉「恢复时间」，否则新歌 playerPlaying 时会把上一首的进度 seek 过来，
+          // 表现为切歌后前十几秒被跳过/无声、从上一首的秒数开始出声
+          restorePlayTime = 0
+          mediaBuffer.playTime = 0
           clearBufferTimeout()
+          seekTo(0)
         })
       )
       let documentHidden = getDocumentHidden()

@@ -9,6 +9,7 @@ import { defaultClientConditions, defineConfig } from 'vite'
 import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
 
 import { createHtmlPlugin } from './build-config/html.plugin.js'
+import { emitServiceWorkerPlugin } from './build-config/emit-sw.js'
 import svelteConfig, { lessConfig } from './svelte.config.js'
 
 const filename = fileURLToPath(import.meta.url)
@@ -107,6 +108,7 @@ export const buildConfig = (target, port = 9200, ipcScript) => {
           ],
         },
       }),
+      target == 'web' && emitServiceWorkerPlugin(dir.outDir),
     ],
     build: {
       target: 'esnext',
