@@ -1,10 +1,9 @@
-import { CANCELED_ERROR_MSG, LIST_IDS } from '@any-listen/common/constants'
+import { LIST_IDS } from '@any-listen/common/constants'
 import { get } from 'svelte/store'
 
 import showBatchDownloadModal from '@/components/apis/batchDownloadModal'
 import showDownloadFolderModal from '@/components/apis/downloadFolderModal'
 import showLoveBatchSelectModal from '@/components/apis/loveBatchSelectModal'
-import showLoveDownloadModal from '@/components/apis/loveDownloadModal'
 import { showNotify } from '@/components/apis/notify'
 import { appState } from '@/modules/app/store/state'
 import { addListMusics, getListMusics, removeListMusics } from '@/modules/musicLibrary/actions'
@@ -87,13 +86,10 @@ downloadActionEvent.on((action) => {
   }
 })
 
-const startDownload = async (
-  target: AnyListen.Music.MusicInfoOnline,
-  selected: AnyListen.Music.MusicInfoOnline,
-  folder: string
-): Promise<boolean> => {
+const startDownload = async (target: AnyListen.Music.MusicInfoOnline, folder: string): Promise<boolean> => {
   try {
-    const taskId = await downloadMusic(selected, 'flac', folder)
+    // 直接下载手机收藏里收藏的那个版本（来源/歌曲信息都在 musicInfo 里，无需再手动挑版本）
+    const taskId = await downloadMusic(target, 'flac', folder)
     return await new Promise<boolean>((resolve) => {
       pending.set(taskId, { target, resolve })
     })
@@ -164,33 +160,19 @@ export const downloadAndRemoveLoveMusic = async () => {
   running = true
   let success = 0
   let failed = 0
-  let skipped = 0
   const downloadTasks: Promise<void>[] = []
-  const total = targets.length
   try {
-    for (let i = 0; i < total; i++) {
-      const target = targets[i]
-      let selected: AnyListen.Music.MusicInfoOnline | null
-      try {
-        selected = await showLoveDownloadModal(target, { index: i + 1, total })
-      } catch (err) {
-        if (err instanceof Error && err.message === CANCELED_ERROR_MSG) break
-        throw err
-      }
-      if (selected == null) {
-        skipped++
-        continue
-      }
+    for (const target of targets) {
       downloadTasks.push(
-        startDownload(target, selected, folderBySong.get(target.id) ?? '').then((ok) => {
+        startDownload(target, folderBySong.get(target.id) ?? '').then((ok) => {
           if (ok) success++
           else failed++
         })
       )
     }
-    if (downloadTasks.length) await Promise.all(downloadTasks)
+    await Promise.all(downloadTasks)
   } finally {
     running = false
   }
-  showNotify(i18n.t('love_download__summary', { success, failed, skipped }), 6)
+  showNotify(i18n.t('love_download__summary', { success, failed, skipped: 0 }), 6)
 }
