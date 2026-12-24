@@ -2049,8 +2049,8 @@ const verifyStreamable = async (url: string): Promise<StreamCheck> => {
     return { ok: false, bytes: null }
   }
 }
-// 预检单曲取链最长等 11 秒（比 loader 的 methodTimeout 10s 略长；慢/挂的源没耐心等，直接换下一首候选）
-const PREFLIGHT_RESOLVE_TIMEOUT = 11_000
+// 预检单曲取链最长等 8 秒（慢/挂的源没耐心等，直接换下一首候选，别把整批预检拖住）
+const PREFLIGHT_RESOLVE_TIMEOUT = 8_000
 const withResolveTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
   new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('preflight timeout')), ms)
@@ -2595,6 +2595,49 @@ const isRadioPlayStale = (buildSeq: number, startSeq: number) => {
 }
 
 /** 边播边补：把剩余候选在后台继续预检并按规则补进队列（不阻塞首曲播放） */
+// 电台入队统一入口：不等 IPC ack 阻塞（remoteQueuePlayer 是串行队列，偶尔一次调用很慢会把
+// 后续入队全堵住；实测 addPlayListMusic 卡过 70s）——最多等 2.5s，队列变更以服务端广播回显落地
+const radioAppendPendingIds = new Set<string>()
+const appendRadioSongs = async (
+  listId: string,
+  songs: AnyListen.Music.MusicInfo[],
+  reasons?: Record<string, RadioReason>,
+  label = 'replenish'
+): Promise<number> => {
+  let added = 0
+  await withRadioAppendLock(async () => {
+    if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
+    const fresh = songs.filter((song) => !radioAppendPendingIds.has(song.id))
+    if (!fresh.length) return
+    const finalBatch = filterAppendable(fresh)
+    if (!finalBatch.length) return
+    for (const song of finalBatch) radioAppendPendingIds.add(song.id)
+    const newItems = createPlayMusicInfoList({
+      musicInfos: finalBatch,
+      listId,
+      source: playerState.playInfo.source,
+      playLater: false,
+    })
+    added = finalBatch.length
+    if (reasons) {
+      for (const song of finalBatch) {
+        const reason = reasons[song.id]
+        if (reason) radioState.reasons[song.id] = reason
+      }
+    }
+    const task = addPlayListMusic({ musics: newItems, pos: playerState.playList.length }).catch(() => {})
+    await Promise.race([
+      task,
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 2500)
+      }),
+    ])
+    console.log(`[radio] ${label} appended ${finalBatch.length}`)
+  })
+  if (added) void prefetchUpcomingRadioAudio()
+  return added
+}
+
 const fillRadioQueueBackground = async (
   listId: string,
   data: RadioData,
@@ -2603,24 +2646,20 @@ const fillRadioQueueBackground = async (
 ): Promise<void> => {
   if (want <= 0 || !remainder.length) return
   try {
-    const tracker = createQueueTracker(playerState.playList)
-    // 复用滑动窗口预检（谁先出结果先看谁 + 宽松补位），不再串行等整批 Promise.all
-    const pre = await preflightPlayableBatch(remainder, want, tracker)
-    const accepted = pre.accepted
-    if (!accepted.length) return
-    await withRadioAppendLock(async () => {
+    // 分轮边预检边入队：每通过 ≤3 首立即追加（不等整批），待播实时增长
+    let remaining = remainder
+    let appended = 0
+    for (let round = 0; round < 5 && appended < want && remaining.length; round++) {
       if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
-      const finalAccepted = filterAppendable(accepted)
-      if (!finalAccepted.length) return
-      const newItems = createPlayMusicInfoList({
-        musicInfos: finalAccepted,
-        listId,
-        source: playerState.playInfo.source,
-        playLater: false,
-      })
-      await addPlayListMusic({ musics: newItems, pos: playerState.playList.length })
-      console.log(`[radio] backfill appended ${finalAccepted.length}`)
-    })
+      const tracker = createQueueTracker(playerState.playList)
+      const pre = await preflightPlayableBatch(remaining, Math.min(3, want - appended), tracker)
+      remaining = pre.consumed >= remaining.length ? [] : remaining.slice(Math.max(pre.consumed, 1))
+      if (!pre.accepted.length) {
+        if (!pre.consumed) break
+        continue
+      }
+      appended += await appendRadioSongs(listId, pre.accepted, undefined, 'backfill')
+    }
   } catch (err) {
     console.warn('[radio] backfill failed', err)
   }
@@ -2628,7 +2667,27 @@ const fillRadioQueueBackground = async (
 
 // 首首秒开：把后面最多 2 首在线歌的音频提前拉一遍，让 VPS 代理把整首歌写进缓存，切歌时毫秒级响应
 let prefetchedItemIds = new Set<string>()
-let lastPrefetchStartAt = 0
+// 预取串行队列：一次只拉一首（并发下载会挤占取链通道，导致前台切歌解析 URL 变慢）
+const prefetchQueue: AnyListen.Music.MusicInfo[] = []
+let prefetchRunning = false
+const runPrefetchQueue = async () => {
+  if (prefetchRunning) return
+  prefetchRunning = true
+  try {
+    while (prefetchQueue.length) {
+      const info = prefetchQueue.shift()!
+      try {
+        const { url } = await getMusicUrl({ musicInfo: info }).catch(() => ({ url: '' }))
+        if (!url) continue
+        const finalUrl = buildUrl(url, settingState.setting['network.proxyAllResources'], appState.proxyServerHost)
+        const res = await fetch(finalUrl)
+        if (res.ok) await res.arrayBuffer().catch(() => {})
+      } catch {}
+    }
+  } finally {
+    prefetchRunning = false
+  }
+}
 export const prefetchUpcomingRadioAudio = async () => {
   try {
     const list = playerState.playList
@@ -2636,28 +2695,23 @@ export const prefetchUpcomingRadioAudio = async () => {
     if (!curItemId) return
     const idx = list.findIndex((m) => m.itemId === curItemId)
     if (idx < 0) return
-    // 蜂窝网络或开了省流量时不预取
+    // 省流量模式不预取；蜂窝网络只预取下一首（WIFI 预取后 2 首）
     const conn = (navigator as unknown as { connection?: { type?: string; saveData?: boolean } }).connection
-    if (conn?.saveData || conn?.type === 'cellular') return
-    if (Date.now() - lastPrefetchStartAt < 3000) return
-    lastPrefetchStartAt = Date.now()
-    if (prefetchedItemIds.size > 12) prefetchedItemIds = new Set()
-    let prefetched = 0
-    for (let i = idx + 1; i < list.length && prefetched < 2; i++) {
+    if (conn?.saveData) return
+    const maxAhead = conn?.type === 'cellular' ? 1 : 2
+    if (prefetchedItemIds.size > 24) prefetchedItemIds = new Set()
+    let started = 0
+    for (let i = idx + 1; i < list.length && started < maxAhead; i++) {
       const next = list[i]
       if (!next || next.playLater) continue
       const info = next.musicInfo
       if (info.isLocal) continue
       if (prefetchedItemIds.has(next.itemId)) continue
       prefetchedItemIds.add(next.itemId)
-      prefetched++
-      const { url } = await getMusicUrl({ musicInfo: info }).catch(() => ({ url: '' }))
-      if (!url || playerState.playMusicInfo?.itemId !== curItemId) return
-      const finalUrl = buildUrl(url, settingState.setting['network.proxyAllResources'], appState.proxyServerHost)
-      const res = await fetch(finalUrl)
-      if (res.ok) await res.arrayBuffer().catch(() => {})
-      console.log('[radio] prefetched upcoming audio')
+      started++
+      prefetchQueue.push(info)
     }
+    if (prefetchQueue.length) void runPrefetchQueue()
   } catch {}
 }
 
@@ -2694,7 +2748,7 @@ const playRadioQueue = async (): Promise<boolean> => {
   return true
 }
 
-const REPLENISH_THRESHOLD = 4
+const REPLENISH_THRESHOLD = 6
 const REPLENISH_BATCH_MAX = 10
 
 export const checkReplenishRadioQueue = () => {
@@ -2709,9 +2763,11 @@ export const checkReplenishRadioQueue = () => {
 const replenishRadioQueue = async (listId: string) => {
   if (replenishing) return
   replenishing = true
+  let appended = 0
   try {
     await Promise.all([loadSoftSignals(true), collectRadioDataCached(), ensureRadioSourceProbe()])
     const data = await collectRadioDataCached()
+    if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
     const activeClues = heartbeatMode ? getActiveHeartbeatClues() : null
     const queries = await buildSearchQueries(data, activeClues)
     const queryResults = await searchOnlineSongs(queries)
@@ -2732,40 +2788,30 @@ const replenishRadioQueue = async (listId: string) => {
       )
       .filter((list) => list.length)
     const interleaved = mmrOrder(interleaveOrderedStreams(orderedStreams), { lambda: getAdaptiveMmrLambda() })
-    const tracker = createQueueTracker(playerState.playList)
-    const pre = await preflightPlayableBatch(interleaved, REPLENISH_BATCH_MAX, tracker)
-    // 补给不再兜底塞未预检的歌：宁可这次少补，也不让播不了的链接进队列
-    const batch = pre.accepted
-    if (!batch.length) return
-    if (!activeClues) {
-      const leftover = interleaved.slice(pre.consumed)
-      if (leftover.length) saveCandidatePool(leftover)
-    }
-    await withRadioAppendLock(async () => {
+    // 边预检边入队：每通过 3 首立即追加到待播（不等凑满 10 首），待播实时增长、不断流
+    let remaining = interleaved
+    for (let round = 0; round < 4 && appended < REPLENISH_BATCH_MAX && remaining.length; round++) {
       if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
-      const finalBatch = filterAppendable(batch)
-      if (!finalBatch.length) return
-      const newItems = createPlayMusicInfoList({
-        musicInfos: finalBatch,
-        listId,
-        source: playerState.playInfo.source,
-        playLater: false,
-      })
-      await addPlayListMusic({ musics: newItems, pos: playerState.playList.length })
-      for (const song of finalBatch) {
-        const reason = batchReasons[song.id]
-        if (reason) radioState.reasons[song.id] = reason
+      const tracker = createQueueTracker(playerState.playList)
+      const pre = await preflightPlayableBatch(remaining, 3, tracker)
+      const nextOffset = Math.max(pre.consumed, pre.accepted.length ? 1 : 1)
+      remaining = nextOffset >= remaining.length ? [] : remaining.slice(nextOffset)
+      if (!pre.accepted.length) {
+        if (!pre.consumed) break
+        continue
       }
-      console.log(`[radio] replenish appended ${finalBatch.length}`)
-    })
-    if (!heartbeatMode) {
-      void appendExplorationSongs(listId, data, new Set<string>(), batch.length < 5 ? 0 : Math.max(2, Math.round(batch.length * 0.25)))
+      appended += await appendRadioSongs(listId, pre.accepted, batchReasons, 'replenish')
+    }
+    if (appended > 0 && !heartbeatMode) {
+      void appendExplorationSongs(listId, data, new Set<string>(), appended < 5 ? 0 : Math.max(2, Math.round(appended * 0.25)))
     }
   } catch (err) {
     console.warn('[radio] replenish failed', err)
   } finally {
     replenishing = false
   }
+  // 这一轮补完队列仍偏低（用户还在连切）：立刻再补一轮（上一轮没补到歌则不追，避免空转）
+  if (appended > 0) checkReplenishRadioQueue()
 }
 
 export const startRadio = async (

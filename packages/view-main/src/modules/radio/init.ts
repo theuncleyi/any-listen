@@ -50,12 +50,12 @@ export const initRadio = () => {
     // 近期已听保护：电台里放过的歌 24 小时内不再推荐
     if (lastTrack && String(playerState.playInfo.listId ?? '').startsWith('radio_')) {
       recordRecentPlayed(lastTrack)
-      // 首首秒开：切歌 1.8 秒后后台把下一首音频预热进 VPS 缓存
+      // 首首秒开：切歌后尽快把后面几首音频预热进 VPS 缓存（快切也不怕，预取已并行且不中止）
       if (prefetchTimer != null) window.clearTimeout(prefetchTimer)
       prefetchTimer = window.setTimeout(() => {
         prefetchTimer = null
         void prefetchUpcomingRadioAudio()
-      }, 1800)
+      }, 400)
     }
     // 玩家初始化时恢复上次曲目触发的 musicChanged 不是用户操作，不能据此关掉刚启动的电台
     if (!playerState.inited) return

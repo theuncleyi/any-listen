@@ -278,6 +278,22 @@ export const connect = async (
     client.remote = message2read.remote
     client.remoteQueueTheme = message2read.createRemoteGroup('theme', { queue: true, timeout: 0 })
     client.remoteQueuePlayer = message2read.createRemoteGroup('player', { queue: true, timeout: 0 })
+    // 诊断：队列组串行执行，慢调用会卡住后面的所有调用；超过 1s 打日志定位
+    client.remoteQueuePlayer = new Proxy(client.remoteQueuePlayer, {
+      get(target, prop) {
+        const res = Reflect.get(target, prop) as unknown
+        if (typeof res !== 'function') return res
+        return (...args: unknown[]) => {
+          const t0 = Date.now()
+          return (res as (...a: unknown[]) => Promise<unknown>)
+            .apply(target, args)
+            .finally(() => {
+              const ms = Date.now() - t0
+              if (ms > 1000) console.log(`[ipc-timing] player.${String(prop)} ${ms}ms`)
+            })
+        }
+      },
+    }) as typeof client.remoteQueuePlayer
     client.remoteQueueList = message2read.createRemoteGroup('list', { queue: true, timeout: 0 })
     client.remoteQueueDislike = message2read.createRemoteGroup('dislike', { queue: true, timeout: 0 })
     client.remoteQueueSync = message2read.createRemoteGroup('sync', { queue: true, timeout: 0 })
