@@ -57,6 +57,7 @@ const bindDeckEvents = (el: HTMLAudioElement) => {
     })
   }
   el.addEventListener('playing', () => {
+    forceAudioSessionPlayback()
     void resumeAudioContext()
   })
 }
@@ -151,6 +152,28 @@ export const setAudioSessionPlayback = () => {
   } catch {}
 }
 
+// iOS WebKit 在后台久了 GPU 进程重启后会把系统音频会话重置回 ambient（静音键下整个网页没声音，
+// 但播放进度、AnalyserNode 全部正常）。web 进程仍缓存着 'playback'，直接再赋同值会被去重、
+// 不会重新下发 SetCategory，所以先切 ambient 再切回 playback，强制把会话类别重新推给系统。
+let lastForcedAudioSessionAt = 0
+export const forceAudioSessionPlayback = () => {
+  try {
+    const nav = navigator as AudioSessionNavigator
+    const session = nav.audioSession
+    if (!session) return
+    if (session.type !== 'playback') {
+      session.type = 'playback'
+      return
+    }
+    const now = Date.now()
+    // 一次点击会连续触发 touchend/click/playing 等多个事件，1 秒内只强制刷新一次
+    if (now - lastForcedAudioSessionAt < 1000) return
+    lastForcedAudioSessionAt = now
+    session.type = 'ambient'
+    session.type = 'playback'
+  } catch {}
+}
+
 // iOS 上 AudioContext 被系统打断后可能是非标准的 'interrupted' 状态（不只 'suspended'），
 // 只要不是 running 就必须尝试 resume，否则音频元素仍在「播放」但整条输出链没声音
 export const resumeAudioContext = (): Promise<void> => {
@@ -163,7 +186,7 @@ export const resumeAudioContext = (): Promise<void> => {
 }
 let audioSessionEventsBound = false
 const handleAudioRouteOrVisible = () => {
-  setAudioSessionPlayback()
+  forceAudioSessionPlayback()
   void resumeAudioContext()
 }
 const bindAudioSessionEvents = () => {

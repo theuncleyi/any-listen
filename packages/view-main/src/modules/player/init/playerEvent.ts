@@ -1,6 +1,7 @@
 import { onRelease } from '@/modules/app/shared'
 import { i18n } from '@/plugins/i18n'
 import {
+  forceAudioSessionPlayback,
   getAudioContext,
   getCurrentTime,
   getErrorCode,
@@ -9,7 +10,6 @@ import {
   isAudioPaused,
   isWebAudioRouted,
   resumeAudioContext,
-  setAudioSessionPlayback,
   setCurrentTime,
   setResource,
   onCanplay,
@@ -47,8 +47,9 @@ export const initPlayerEvent = () => {
     }
     const handleVisibilityChange = () => {
       if (document.hidden) return
-      // 回到前台时重新声明 audioSession=playback，并尝试恢复被系统暂停的播放/被挂起的 AudioContext
-      setAudioSessionPlayback()
+      // 回到前台时重新声明 audioSession=playback（强制刷新，修复后台久了音频会话被重置成 ambient），
+      // 并尝试恢复被系统暂停的播放/被挂起的 AudioContext
+      forceAudioSessionPlayback()
       void resumeAudioContext()
       tryResumePlayback()
     }
@@ -58,8 +59,9 @@ export const initPlayerEvent = () => {
     // 若状态是「想播放」但音频处于暂停，则借这次手势同步 setPlay()
     const handleGestureResume = () => {
       if (document.hidden) return
-      // AudioContext 被系统挂起/打断（suspended / interrupted）后会导致无声音，手势内必须恢复
-      setAudioSessionPlayback()
+      // AudioContext 被系统挂起/打断（suspended / interrupted）后会导致无声音，手势内必须恢复；
+      // 同时强制刷新 audioSession 类别，处理切后台/被其他 App 抢占后会话被打回 ambient 的情况
+      forceAudioSessionPlayback()
       void resumeAudioContext()
       tryResumePlayback()
     }
@@ -79,6 +81,7 @@ export const initPlayerEvent = () => {
       if (!src) return
       lastSoftReloadAt = Date.now()
       console.warn('[player] soft reload to recover audio route')
+      forceAudioSessionPlayback()
       setResource(src)
       setPlay()
       // setResource 会重置进度；部分浏览器在元数据加载前设置 currentTime 不生效，
@@ -104,7 +107,7 @@ export const initPlayerEvent = () => {
       }
     }
     const forceReconnect = () => {
-      setAudioSessionPlayback()
+      forceAudioSessionPlayback()
       void resumeAudioContext()
       const ctx = getAudioContext()
       if (isWebAudioRouted() && ctx && ctx.state !== 'running') {
@@ -125,7 +128,7 @@ export const initPlayerEvent = () => {
     // 音频路由恢复：蓝牙/耳机断连重连、切后台回来、系统打断后，
     // 音频元素可能还在「播放」但路由已经失效（没声音），强制重载一次重新协商路由
     const handleRouteChange = () => {
-      setAudioSessionPlayback()
+      forceAudioSessionPlayback()
       void resumeAudioContext()
       if (document.hidden || !playerState.playing || playerState.isPlayedStop) return
       window.setTimeout(() => {

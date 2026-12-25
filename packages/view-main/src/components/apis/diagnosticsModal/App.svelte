@@ -46,6 +46,8 @@
       srcTail: (getSrc() ?? '').slice(-28),
     }
     info.audioContext = { state: ctx?.state ?? 'none', routed: isWebAudioRouted() }
+    const audioSession = (navigator as Navigator & { audioSession?: { type?: string } }).audioSession
+    info.audioSession = { supported: !!audioSession, type: audioSession?.type ?? 'none' }
     try {
       const now = Date.now()
       const preflight = JSON.parse(localStorage.getItem('radioPreflightCache2') ?? '{}') as Record<
