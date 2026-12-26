@@ -125,17 +125,46 @@
 
   // 触摸手势识别：只有「真正的快速单击」才当作点击；
   // 滑动时的手指触碰、长按（呼出菜单）都不会触发点击，避免滑动/长按误触播放
-  let touchStartInfo: { x: number; y: number; time: number; moved: boolean } | null = null
+  let touchStartInfo: { x: number; y: number; time: number; moved: boolean; target: Element | null } | null = null
   let suppressClickUntil = 0
+  let longPressTimer: number | null = null
+  let longPressFired = false
   const TOUCH_MOVE_THRESHOLD = 10
   const TOUCH_TAP_MAX_DURATION = 450
+  const LONG_PRESS_DURATION = 480
+  const clearLongPressTimer = () => {
+    if (longPressTimer != null) {
+      window.clearTimeout(longPressTimer)
+      longPressTimer = null
+    }
+  }
   const handleTouchStart = (event: TouchEvent) => {
+    clearLongPressTimer()
+    longPressFired = false
     if (event.touches.length !== 1) {
       touchStartInfo = null
       return
     }
     const touch = event.touches[0]
-    touchStartInfo = { x: touch.clientX, y: touch.clientY, time: performance.now(), moved: false }
+    const target = event.target instanceof Element ? event.target : null
+    touchStartInfo = { x: touch.clientX, y: touch.clientY, time: performance.now(), moved: false, target }
+    // 手机上没有鼠标右键：长按 480ms 主动派发 contextmenu 呼出行菜单（iOS Safari 不会自己发）
+    longPressTimer = window.setTimeout(() => {
+      longPressTimer = null
+      if (!touchStartInfo || touchStartInfo.moved || longPressFired) return
+      longPressFired = true
+      suppressClickUntil = performance.now() + 900
+      const { x, y, target: el } = touchStartInfo
+      el?.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          clientX: x,
+          clientY: y,
+        })
+      )
+    }, LONG_PRESS_DURATION)
   }
   const handleTouchMove = (event: TouchEvent) => {
     if (!touchStartInfo || event.touches.length !== 1) return
@@ -145,15 +174,25 @@
       Math.abs(touch.clientY - touchStartInfo.y) > TOUCH_MOVE_THRESHOLD
     ) {
       touchStartInfo.moved = true
+      clearLongPressTimer()
     }
   }
   const handleTouchEnd = () => {
+    clearLongPressTimer()
+    if (longPressFired) {
+      longPressFired = false
+      touchStartInfo = null
+      suppressClickUntil = performance.now() + 700
+      return
+    }
     if (!touchStartInfo) return
     const held = performance.now() - touchStartInfo.time
     if (touchStartInfo.moved || held > TOUCH_TAP_MAX_DURATION) suppressClickUntil = performance.now() + 700
     touchStartInfo = null
   }
   const handleTouchCancel = () => {
+    clearLongPressTimer()
+    longPressFired = false
     touchStartInfo = null
     suppressClickUntil = performance.now() + 700
   }

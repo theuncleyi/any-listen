@@ -19,6 +19,7 @@
   import { downloadMusic as ipcDownloadMusic, getDownloadFolders, getDownloadList } from '@/shared/ipc/download'
   import { getWeeklyReport, type WeeklyReport } from '@/modules/radio/feedback'
   import { getRadioPlayedTimeline, type RadioTimelineEntry } from '@/modules/radio/timeline'
+  import { extractAmbientColors } from '@/modules/radio/ambient'
   import { RADIO_SCENES, startSceneRadio } from '@/modules/radio/scenes'
   import { getExtensionConfigValues } from '@/shared/ipc/extension'
   import { getSongPlatform, runSourceProbeNow } from '@/modules/radio/platformHealth'
@@ -648,96 +649,18 @@
   let ambB = $state('')
   let ambC = $state('')
   let lastAmbientPic = ''
-  const sampleColors = (source: CanvasImageSource) => {
-    const size = 14
-    const canvas = document.createElement('canvas')
-    canvas.width = size
-    canvas.height = size
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })
-    if (!ctx) throw new Error('no ctx')
-    ctx.drawImage(source, 0, 0, size, size)
-    const data = ctx.getImageData(0, 0, size, size).data
-    let r = 0
-    let g = 0
-    let b = 0
-    let n = 0
-    let best = [120, 120, 200]
-    let bestScore = -1
-    for (let i = 0; i < data.length; i += 4) {
-      const R = data[i] ?? 0
-      const G = data[i + 1] ?? 0
-      const B = data[i + 2] ?? 0
-      const A = data[i + 3] ?? 0
-      if (A < 128) continue
-      const max = Math.max(R, G, B)
-      const min = Math.min(R, G, B)
-      const sat = max === 0 ? 0 : (max - min) / max
-      const lum = (R + G + B) / 3
-      if (lum < 16 || lum > 244) continue
-      r += R
-      g += G
-      b += B
-      n++
-      const score = sat * 1.2 + (1 - Math.abs(lum - 140) / 140) * 0.35
-      if (score > bestScore) {
-        bestScore = score
-        best = [R, G, B]
-      }
-    }
-    if (!n) throw new Error('empty')
-    const avg = [Math.round(r / n), Math.round(g / n), Math.round(b / n)]
-    const boost = (c: number[], mul = 1.15) => c.map((v) => Math.min(255, Math.round(v * mul))).join(',')
-    const mix = avg.map((v, i) => Math.round(v * 0.45 + (best[i] ?? v) * 0.55))
-    return {
-      a: `rgba(${boost(avg)}, 0.6)`,
-      b: `rgba(${boost(best, 1.2)}, 0.46)`,
-      c: `rgba(${boost(mix, 1.05)}, 0.36)`,
-    }
-  }
-  const loadImageSrc = (src: string, crossOrigin?: string) =>
-    new Promise<HTMLImageElement>((resolve, reject) => {
-      const img = new Image()
-      if (crossOrigin) img.crossOrigin = crossOrigin
-      img.onload = () => resolve(img)
-      img.onerror = () => reject(new Error('load fail'))
-      img.src = src
-    })
-  const extractAmbientColors = async (pic?: string | null) => {
+  const updateAmbientColors = async (pic?: string | null) => {
     if (!pic || pic === lastAmbientPic) return
     lastAmbientPic = pic
-    try {
-      // 先试直连（同源可用），不行就走服务端代理抓取图片字节再取色（跨域封面也能取）
-      try {
-        const img = await loadImageSrc(pic, 'anonymous')
-        const colors = sampleColors(img)
-        ambA = colors.a
-        ambB = colors.b
-        ambC = colors.c
-        return
-      } catch {}
-      const proxied = buildUrl(pic, true, appState.proxyServerHost)
-      if (!proxied || proxied === pic) return
-      const res = await fetch(proxied)
-      if (!res.ok) return
-      const blob = await res.blob()
-      if (typeof createImageBitmap === 'function') {
-        const bitmap = await createImageBitmap(blob)
-        try {
-          const colors = sampleColors(bitmap)
-          ambA = colors.a
-          ambB = colors.b
-          ambC = colors.c
-        } finally {
-          bitmap.close?.()
-        }
-      }
-    } catch {
-      // 跨域/无封面：保留主题色默认渐变
-    }
+    const colors = await extractAmbientColors(pic)
+    if (!colors) return
+    ambA = colors.a
+    ambB = colors.b
+    ambC = colors.c
   }
   $effect(() => {
     const pic = $musicInfo?.pic
-    void extractAmbientColors(pic)
+    void updateAmbientColors(pic)
   })
   const ambientStyle = $derived(
     [ambA ? `--amb-a:${ambA}` : '', ambB ? `--amb-b:${ambB}` : '', ambC ? `--amb-c:${ambC}` : '']
