@@ -221,6 +221,10 @@
     }}
   >
     <div class="bg" style:background-image={bgSrc}></div>
+    <div class="ambient" aria-hidden="true">
+      <span class="ambient-blob a"></span>
+      <span class="ambient-blob b"></span>
+    </div>
     <Header />
     <Main {introend} />
     <Footer {introend} />
@@ -339,6 +343,47 @@
       height: 100%;
       content: '';
       background-color: var(--color-main-background);
+    }
+  }
+  /* 沉浸式播放器：跟随皮肤主色的缓慢流动氛围光 */
+  .ambient {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    overflow: hidden;
+    pointer-events: none;
+    contain: strict;
+  }
+  .ambient-blob {
+    position: absolute;
+    width: 64vmax;
+    height: 64vmax;
+    background: radial-gradient(circle at 40% 40%, color-mix(in srgb, var(--color-primary) 55%, transparent), transparent 66%);
+    border-radius: 50%;
+    opacity: 0.34;
+    filter: blur(72px);
+    will-change: transform;
+    animation: ambient-float 24s ease-in-out infinite alternate;
+
+    &.a {
+      top: -30vmax;
+      left: -24vmax;
+    }
+
+    &.b {
+      right: -28vmax;
+      bottom: -32vmax;
+      opacity: 0.26;
+      animation-duration: 30s;
+      animation-direction: alternate-reverse;
+    }
+  }
+  @keyframes ambient-float {
+    from {
+      transform: translate3d(-4%, -3%, 0) scale(1);
+    }
+    to {
+      transform: translate3d(6%, 5%, 0) scale(1.14);
     }
   }
   /* ---- 已下载 / 本地音乐：黑胶唱片 + 暖铜黑金主题 ---- */

@@ -17,7 +17,7 @@
   import { buildUrl } from '@any-listen/web'
   import { appState } from '@/modules/app/store/state'
   import { downloadMusic as ipcDownloadMusic, getDownloadFolders, getDownloadList } from '@/shared/ipc/download'
-  import { getWeeklyReport, type WeeklyReport } from '@/modules/radio/feedback'
+  import { getRadioPlayedTimeline, getWeeklyReport, type RadioTimelineEntry, type WeeklyReport } from '@/modules/radio/feedback'
   import { getExtensionConfigValues } from '@/shared/ipc/extension'
   import { getSongPlatform, runSourceProbeNow } from '@/modules/radio/platformHealth'
   import { getCurrentTime, getDuration, getSrc } from '@/plugins/player'
@@ -32,6 +32,7 @@
     exitHeartbeatMode,
     exitRadio,
     isHeartbeatAutoCluesEnabled,
+    RADIO_SCENES,
     refreshRadioQueue,
     requestMoreRadioSongs,
     removeHeartbeatClue,
@@ -39,6 +40,7 @@
     setHeartbeatAutoCluesEnabled,
     setHeartbeatPrimaryClue,
     startHeartbeatRadio,
+    startSceneRadio,
     undoDislike,
   } from '@/modules/radio/actions'
   import { radioState, type RadioDislikeReason, type RadioLastDislike } from '@/modules/radio/state.svelte'
@@ -47,6 +49,12 @@
   let queueVisible = $state(false)
   let reportVisible = $state(false)
   let report = $state<WeeklyReport | null>(null)
+  let playedVisible = $state(false)
+  let playedTimeline = $state.raw<RadioTimelineEntry[]>([])
+  const togglePlayed = () => {
+    playedVisible = !playedVisible
+    if (playedVisible) playedTimeline = getRadioPlayedTimeline()
+  }
   const STYLE_LABELS: Record<string, string> = {
     pop: '华语流行',
     cantonese: '粤语',
@@ -962,6 +970,12 @@
           <button type="button" class="extra-link" onclick={() => void openCachePanel()}>{$t('radio__offline_cache')}</button>
           <button type="button" class="extra-link" onclick={() => void openSourcesPanel()}>{$t('radio__sources_status')}</button>
           </div>
+          <div class="scene-row">
+            <span class="scene-label">场景电台</span>
+            {#each RADIO_SCENES as scene (scene.key)}
+              <button type="button" class="scene-chip" onclick={() => void startSceneRadio(scene.key)}>{scene.label}</button>
+            {/each}
+          </div>
         </div>
       </div>
     </div>
@@ -993,10 +1007,32 @@
             >
               {$t('radio__batch_download')}
             </button>
+            <button type="button" class="panel-action" class:active={playedVisible} onclick={togglePlayed}>
+              已播
+            </button>
             <button type="button" class="panel-close" onclick={() => (queueVisible = false)}>×</button>
           </div>
         </div>
         <div class="panel-body">
+          {#if playedVisible}
+            <div class="played-timeline">
+              <div class="played-title">最近播过（{playedTimeline.length}）</div>
+              {#if playedTimeline.length}
+                {#each playedTimeline as entry (entry.at + entry.musicInfo.id)}
+                  <div class="queue-row">
+                    <span class="queue-name"
+                      >{entry.musicInfo.name}<span class="queue-singer"> · {entry.musicInfo.singer}</span></span
+                    >
+                    <button type="button" class="panel-action" onclick={() => void addSongToQueue(entry.musicInfo)}>
+                      加回待播
+                    </button>
+                  </div>
+                {/each}
+              {:else}
+                <div class="played-empty">还没有电台播放记录</div>
+              {/if}
+            </div>
+          {/if}
           {#if upcoming.length}
             <div class="queue-batch-row">
               <button type="button" class="panel-action" onclick={() => void keepFirstUpcoming(5)}>
@@ -3274,6 +3310,57 @@
   .feedback-hint {
     margin-top: 4px;
     font-size: 11px;
+    color: var(--color-primary);
+  }
+
+  .scene-row {
+    display: flex;
+    flex: none;
+    flex-flow: row wrap;
+    gap: 6px;
+    align-items: center;
+    justify-content: center;
+    margin-top: 8px;
+  }
+  .scene-label {
+    font-size: 11px;
+    color: var(--color-font-label);
+    opacity: 0.7;
+  }
+  .scene-chip {
+    padding: 3px 10px;
+    font-size: 11px;
+    color: var(--color-font-label);
+    cursor: pointer;
+    background: var(--color-primary-background);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    transition:
+      color 0.2s ease,
+      border-color 0.2s ease;
+
+    &:active {
+      color: var(--color-primary);
+      border-color: var(--color-primary-alpha-500);
+    }
+  }
+  .played-timeline {
+    flex: none;
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px dashed var(--color-primary-alpha-700);
+  }
+  .played-title {
+    padding: 2px 2px 6px;
+    font-size: 12px;
+    color: var(--color-primary);
+  }
+  .played-empty {
+    padding: 8px 2px;
+    font-size: 12px;
+    color: var(--color-font-label);
+  }
+  .panel-action.active {
     color: var(--color-primary);
   }
 </style>

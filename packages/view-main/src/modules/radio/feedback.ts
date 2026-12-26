@@ -221,6 +221,24 @@ export const isRecentlyPlayed = (song: { name?: string; singer?: string }): bool
   return ts != null && Date.now() - ts < RECENT_TTL
 }
 
+// ---- 电台回放时间线：最近播过的电台歌曲（可一键加回待播） ----
+const TIMELINE_KEY = 'radioPlayedTimeline'
+const TIMELINE_MAX = 24
+export interface RadioTimelineEntry {
+  at: number
+  musicInfo: AnyListen.Music.MusicInfo
+}
+export const getRadioPlayedTimeline = (): RadioTimelineEntry[] => {
+  const list = loadJson<RadioTimelineEntry[]>(TIMELINE_KEY, [])
+  return Array.isArray(list) ? list.filter((entry) => entry && entry.musicInfo && typeof entry.musicInfo.id === 'string') : []
+}
+export const recordRadioPlayed = (musicInfo: AnyListen.Music.MusicInfo) => {
+  if (!musicInfo || !musicInfo.id) return
+  const entry: RadioTimelineEntry = { at: Date.now(), musicInfo }
+  const list = [entry, ...getRadioPlayedTimeline().filter((item) => item.musicInfo.id !== musicInfo.id)].slice(0, TIMELINE_MAX)
+  saveJson(TIMELINE_KEY, list)
+}
+
 // ---- 周报聚合（最近 7 天） ----
 export interface WeeklyReport {
   days: number

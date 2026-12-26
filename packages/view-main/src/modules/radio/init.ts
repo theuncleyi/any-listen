@@ -9,7 +9,7 @@ import {
   showRadioFeedbackHint,
   warmupRadio,
 } from './actions'
-import { recordRecentPlayed, recordSongOutcome } from './feedback'
+import { recordRadioPlayed, recordRecentPlayed, recordSongOutcome } from './feedback'
 import { initSessionSignals } from './sessionSignals'
 import { radioState } from './state.svelte'
 
@@ -70,6 +70,7 @@ export const initRadio = () => {
     // 近期已听保护：电台里放过的歌 24 小时内不再推荐
     if (lastTrack && String(playerState.playInfo.listId ?? '').startsWith('radio_')) {
       recordRecentPlayed(lastTrack)
+      recordRadioPlayed(lastTrack)
       // 首首秒开：切歌后尽快把后面几首音频预热进 VPS 缓存（快切也不怕，预取已并行且不中止）
       if (prefetchTimer != null) window.clearTimeout(prefetchTimer)
       prefetchTimer = window.setTimeout(() => {
