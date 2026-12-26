@@ -178,21 +178,24 @@ export interface RadioStyleRadio {
   artists?: string[]
   /** 歌曲风格标记 / 排序权重流（默认 = pool 或 key） */
   style?: string
+  /** 曲风关键词搜索（不限歌手，用来发现歌手池外的同曲风歌曲） */
+  keywords?: string[]
 }
 
 export const RADIO_STYLES: RadioStyleRadio[] = [
   // 最初的五个曲风排在最前
-  { key: 'guofeng', label: '古风', pool: 'guofeng' },
-  { key: 'cantonese', label: '粤语', pool: 'cantonese' },
-  { key: 'pop', label: '华语', pool: 'pop' },
-  { key: 'western', label: '欧美', pool: 'western' },
-  { key: 'rap', label: '说唱', pool: 'rap' },
-  { key: 'country', label: '乡村', pool: 'country' },
-  { key: 'japan-kr', label: '日韩', style: 'other', artists: [...JA_ARTISTS, ...KO_ARTISTS] },
-  { key: 'folk', label: '民谣', artists: FOLK_ARTISTS },
-  { key: 'rock', label: '摇滚', artists: ROCK_ARTISTS },
-  { key: 'rnb', label: 'R&B', artists: RNB_ARTISTS },
-  { key: 'edm', label: '电音', artists: EDM_ARTISTS },
+  { key: 'guofeng', label: '古风', pool: 'guofeng', keywords: ['古风', '国风'] },
+  { key: 'cantonese', label: '粤语', pool: 'cantonese', keywords: ['粤语歌', '港乐'] },
+  { key: 'pop', label: '华语', pool: 'pop', keywords: ['华语流行', '流行歌曲'] },
+  { key: 'western', label: '欧美', pool: 'western', keywords: ['英文歌', '欧美音乐'] },
+  { key: 'rap', label: '说唱', pool: 'rap', keywords: ['说唱', '嘻哈'] },
+  { key: 'country', label: '乡村', pool: 'country', keywords: ['乡村音乐', 'country'] },
+  { key: 'japanese', label: '日语', style: 'other', artists: JA_ARTISTS, keywords: ['日语歌', '日文歌'] },
+  { key: 'korean', label: '韩语', style: 'other', artists: KO_ARTISTS, keywords: ['韩语歌', '韩文歌'] },
+  { key: 'folk', label: '民谣', artists: FOLK_ARTISTS, keywords: ['民谣', '民谣歌曲'] },
+  { key: 'rock', label: '摇滚', artists: ROCK_ARTISTS, keywords: ['摇滚', '摇滚乐队'] },
+  { key: 'rnb', label: 'R&B', artists: RNB_ARTISTS, keywords: ['R&B', '节奏布鲁斯'] },
+  { key: 'edm', label: '电音', artists: EDM_ARTISTS, keywords: ['电音', '电子音乐'] },
 ]
 
 /** 场景电台 / 心情电台：歌手池 + 主题关键词 */

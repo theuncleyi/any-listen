@@ -1020,18 +1020,21 @@ const rememberQuerySinger = (name?: string) => {
   if (recentQuerySingers.length > 4) recentQuerySingers.shift()
 }
 
-// 曲风电台查询：只从所选曲风的歌手池里抽搜索种子，整批结果都标记为该曲风
+// 曲风电台查询：2 条曲风关键词（不限歌手，发现池外同曲风歌）+ 3 位曲风歌手池里的歌手
 const buildStyleQueries = (data: RadioData, styleKey: string): RadioQuery[] => {
   const preset = RADIO_STYLES.find((item) => item.key === styleKey)
   const style = preset?.style ?? preset?.pool ?? styleKey
   const artists = preset?.artists?.length
     ? preset.artists
     : (STYLE_STREAM_POOLS.find((p) => p.key === (preset?.pool ?? styleKey))?.artists ?? [])
-  if (!artists.length) return []
+  const queries: RadioQuery[] = []
+  for (const keyword of pickRandom(preset?.keywords ?? [], 2)) {
+    queries.push({ text: keyword, style, isTag: true })
+  }
+  if (!artists.length) return uniqQueries(queries)
   const singerAffinity = buildSingerAffinity(data)
   const chosen = new Set<string>()
-  const queries: RadioQuery[] = []
-  for (let i = 0; i < 4 && chosen.size < artists.length; i++) {
+  for (let i = 0; i < 3 && chosen.size < artists.length; i++) {
     const artist = pickExploreArtistFrom(
       artists.filter((a) => !chosen.has(a)),
       singerAffinity
@@ -1043,14 +1046,15 @@ const buildStyleQueries = (data: RadioData, styleKey: string): RadioQuery[] => {
   return uniqQueries(queries)
 }
 
-// 场景/心情电台查询：1 条主题关键词 + 4 位该主题歌手池里的歌手（口味加权、自动轮换避开最近搜过的）
+// 场景/心情电台查询：2 条主题关键词（不限歌手）+ 3 位该主题歌手池里的歌手（口味加权、自动轮换避开最近搜过的）
 const buildPresetQueries = (data: RadioData, preset: RadioPreset): RadioQuery[] => {
   const singerAffinity = buildSingerAffinity(data)
   const queries: RadioQuery[] = []
-  const keyword = pickRandom(preset.keywords, 1)[0]
-  if (keyword) queries.push({ text: keyword, style: preset.style, isTag: true })
+  for (const keyword of pickRandom(preset.keywords, 2)) {
+    queries.push({ text: keyword, style: preset.style, isTag: true })
+  }
   const chosen = new Set<string>()
-  for (let i = 0; i < 4 && chosen.size < preset.artists.length; i++) {
+  for (let i = 0; i < 3 && chosen.size < preset.artists.length; i++) {
     const artist = pickExploreArtistFrom(
       preset.artists.filter((a) => !chosen.has(a)),
       singerAffinity
