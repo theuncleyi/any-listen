@@ -1,8 +1,12 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import Image from '@/components/base/Image.svelte'
   import SvgIcon from '@/components/base/SvgIcon.svelte'
   import MusicHeartBtn from '@/components/common/MusicHeartBtn.svelte'
   import QueuePanel from './QueuePanel.svelte'
+  import DislikeSheet from './DislikeSheet.svelte'
+  import TastePanel from './TastePanel.svelte'
+  import ThemePickerPanel from './ThemePickerPanel.svelte'
   import { showNotify } from '@/components/apis/notify'
   import showDiagnosticsModal from '@/components/apis/diagnosticsModal'
   import showTasteProfileModal from '@/components/apis/tasteProfileModal'
@@ -12,16 +16,8 @@
   import { clipboardWriteText } from '@/shared/ipc/app'
   import { buildUrl } from '@any-listen/web'
   import { appState } from '@/modules/app/store/state'
-  import {
-    clearSingerCoPenalty,
-    clearStyleDislikes,
-    getWeeklyReport,
-    type WeeklyReport,
-  } from '@/modules/radio/feedback'
+  import { getWeeklyReport, type WeeklyReport } from '@/modules/radio/feedback'
   import { extractAmbientColors } from '@/modules/radio/ambient'
-  import { RADIO_SCENES, startSceneRadio } from '@/modules/radio/scenes'
-  import { RADIO_STYLES, startStyleRadio } from '@/modules/radio/styles'
-  import { RADIO_MOODS, startMoodRadio } from '@/modules/radio/moods'
   import { getMoodLabel, getSceneLabel, getStyleLabel, type RadioThemeKind } from '@/modules/radio/themes'
   import { getExtensionConfigValues } from '@/shared/ipc/extension'
   import { getSongPlatform, runSourceProbeNow } from '@/modules/radio/platformHealth'
@@ -46,20 +42,7 @@
     startHeartbeatRadio,
     undoDislike,
   } from '@/modules/radio/actions'
-  import { ignoreNextFastSkip } from '@/modules/radio/sessionSignals'
-  import {
-    clearDislikeLog,
-    clearSoftSignals,
-    clearTempMutedSingers,
-    getDislikeLog,
-    getSoftSignalEntries,
-    getTempMutedSingers,
-    removeSoftSignal,
-    unmuteSingers,
-    type RadioDislikeLogEntry,
-    type SoftSignalKind,
-  } from '@/modules/radio/softReduce'
-  import { radioState, type RadioDislikeReason, type RadioLastDislike } from '@/modules/radio/state.svelte'
+  import { radioState, type RadioLastDislike } from '@/modules/radio/state.svelte'
   import { t } from '@/plugins/i18n'
 
   let queueVisible = $state(false)
@@ -70,11 +53,6 @@
   const THEME_KIND_NAMES: Record<RadioThemeKind, string> = { style: '曲风电台', scene: '场景电台', mood: '心情电台' }
   const THEME_SHORT_NAMES: Record<RadioThemeKind, string> = { style: '曲风', scene: '场景', mood: '心情' }
   const THEME_PLACEHOLDERS: Record<RadioThemeKind, string> = { style: '选曲风', scene: '选场景', mood: '选心情' }
-  const THEME_DESCS: Record<RadioThemeKind, string> = {
-    style: '挑一个曲风，整批歌单都限定在这个风格里',
-    scene: '挑一个使用场景，整批歌单都贴着这个场合走',
-    mood: '挑一种心情，整批歌单都贴着这个情绪走',
-  }
   const themeLabel = $derived.by(() => {
     const theme = radioState.theme
     if (!theme) return ''
@@ -503,16 +481,6 @@
 
   // ---- 不喜欢：单击快速不喜欢当前歌；长按 / 右键展开精细面板 ----
   let dislikeSheetVisible = $state(false)
-  let dislikeReasonTag = $state('')
-  const DISLIKE_REASON_TAGS = ['太吵', '太慢', '听腻了', '风格不对'] as const
-  const currentSingerShort = $derived(
-    ($playMusicInfo?.musicInfo?.singer ?? '')
-      .split(/[、,，&/／;；]/)
-      .map((s) => s.trim())
-      .filter(Boolean)[0] ?? ''
-  )
-  // 场景/心情主题电台里，「不想听这个曲风」应理解为「少推这个主题」（退出主题、不误伤个人电台的同名曲风流）
-  const inPresetTheme = $derived(radioState.theme?.kind === 'scene' || radioState.theme?.kind === 'mood')
 
   let dislikeLongPressTimer: ReturnType<typeof setTimeout> | null = null
   let dislikeLongPressed = false
@@ -523,6 +491,13 @@
       dislikeLongPressTimer = null
     }
   }
+  onDestroy(() => {
+    clearDislikeLongPress()
+    if (undoTimer) clearTimeout(undoTimer)
+    if (cacheCheckTimer != null) window.clearTimeout(cacheCheckTimer)
+    if (lyricGestureTimer != null) window.clearTimeout(lyricGestureTimer)
+    if (lyricUserTimer != null) window.clearTimeout(lyricUserTimer)
+  })
   const handleDislikeTouchStart = (event: TouchEvent) => {
     const touch = event.touches[0]
     if (!touch) return
@@ -562,19 +537,6 @@
     const res = await dislikeRadioMusic('song')
     if (res) setUndoInfo(res)
   }
-  const handleSheetDislike = async (action: 'justSkip' | RadioDislikeReason, opts: { muteDays?: number } = {}) => {
-    dislikeSheetVisible = false
-    const reasonTag = dislikeReasonTag || undefined
-    dislikeReasonTag = ''
-    if (action === 'justSkip') {
-      if (!$playMusicInfo?.musicInfo) return
-      ignoreNextFastSkip()
-      void skipNext()
-      return
-    }
-    const res = await dislikeRadioMusic(action, { reason: reasonTag, muteDays: opts.muteDays })
-    if (res) setUndoInfo(res)
-  }
 
   // ---- 连续快跳同一歌手提示 ----
   const handleApplySkipPrompt = async () => {
@@ -583,64 +545,8 @@
 
   // ---- 我的电台口味面板 ----
   let tastePanelVisible = $state(false)
-  let tasteTick = $state(0)
   const openTastePanel = () => {
-    tasteTick++
     tastePanelVisible = true
-  }
-  const TASTE_SIGNAL_SECTIONS: Array<{ kind: SoftSignalKind; label: string }> = [
-    { kind: 'song', label: '少推的歌曲' },
-    { kind: 'singer', label: '少推的歌手' },
-    { kind: 'version', label: '不想听的版本' },
-  ]
-  const TASTE_KIND_LABELS: Record<string, string> = {
-    song: '不喜欢这首歌',
-    singer: '不喜欢这个歌手',
-    version: '不喜欢这个版本',
-    style: '不喜欢这个曲风',
-    theme: '不想听这类主题',
-  }
-  const tasteData = $derived.by(() => {
-    void tasteTick
-    void tastePanelVisible
-    return {
-      muted: getTempMutedSingers(),
-      signals: getSoftSignalEntries(),
-      log: getDislikeLog(),
-    }
-  })
-  const formatSignalKey = (_kind: SoftSignalKind, key: string) => key.split('::').filter(Boolean).join(' · ')
-  const formatTasteTime = (ts: number) => {
-    const d = new Date(ts)
-    return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  }
-  const formatTasteDate = (ts: number) => {
-    const d = new Date(ts)
-    return `${d.getMonth() + 1}月${d.getDate()}日`
-  }
-  const tasteLogText = (entry: RadioDislikeLogEntry) => {
-    const who = [entry.name, entry.singer].filter(Boolean).join(' · ')
-    const reason = entry.reason ? `（${entry.reason}）` : ''
-    const removed = entry.removed ? ` · 移除待播 ${entry.removed} 首` : ''
-    return `${TASTE_KIND_LABELS[entry.kind] ?? entry.kind}${reason}：${who || '—'}${removed}`
-  }
-  const removeTasteSignal = async (kind: SoftSignalKind, key: string) => {
-    await removeSoftSignal(kind, [key])
-    tasteTick++
-  }
-  const removeTasteMute = (name: string) => {
-    unmuteSingers([name])
-    tasteTick++
-  }
-  const clearAllTaste = async () => {
-    clearTempMutedSingers()
-    clearDislikeLog()
-    clearStyleDislikes()
-    clearSingerCoPenalty()
-    tasteTick++
-    await clearSoftSignals()
-    tasteTick++
-    showNotify('已清空电台口味记录', 2)
   }
 
   const handleUndo = async () => {
@@ -953,74 +859,7 @@
       <QueuePanel {upcoming} onclose={() => (queueVisible = false)} />
     {/if}
     {#if themePicker}
-      <div class="overlay-panel theme-panel">
-        <div class="panel-header">
-          <span>{THEME_KIND_NAMES[themePicker]}</span>
-          <div class="panel-header-actions">
-            {#if radioState.theme?.kind === themePicker}
-              <button
-                type="button"
-                class="panel-action"
-                onclick={() => {
-                  themePicker = null
-                  void exitThemeRadio()
-                }}
-              >
-                退出{THEME_SHORT_NAMES[themePicker]}
-              </button>
-            {/if}
-            <button type="button" class="panel-close" onclick={() => (themePicker = null)}>×</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          <p class="theme-desc">{THEME_DESCS[themePicker]}</p>
-          <div class="theme-grid">
-            {#if themePicker === 'style'}
-              {#each RADIO_STYLES as item (item.key)}
-                <button
-                  type="button"
-                  class="theme-option"
-                  class:active={radioState.theme?.kind === 'style' && radioState.theme?.key === item.key}
-                  onclick={() => {
-                    themePicker = null
-                    void startStyleRadio(item.key)
-                  }}
-                >
-                  {item.label}
-                </button>
-              {/each}
-            {:else if themePicker === 'scene'}
-              {#each RADIO_SCENES as item (item.key)}
-                <button
-                  type="button"
-                  class="theme-option"
-                  class:active={radioState.theme?.kind === 'scene' && radioState.theme?.key === item.key}
-                  onclick={() => {
-                    themePicker = null
-                    void startSceneRadio(item.key)
-                  }}
-                >
-                  {item.label}
-                </button>
-              {/each}
-            {:else}
-              {#each RADIO_MOODS as item (item.key)}
-                <button
-                  type="button"
-                  class="theme-option"
-                  class:active={radioState.theme?.kind === 'mood' && radioState.theme?.key === item.key}
-                  onclick={() => {
-                    themePicker = null
-                    void startMoodRadio(item.key)
-                  }}
-                >
-                  {item.label}
-                </button>
-              {/each}
-            {/if}
-          </div>
-        </div>
-      </div>
+      <ThemePickerPanel kind={themePicker} onclose={() => (themePicker = null)} />
     {/if}
     {#if reportVisible && report}
       <div class="overlay-panel report-panel">
@@ -1244,124 +1083,17 @@
       </div>
     {/if}
     {#if dislikeSheetVisible}
-      <div class="sheet-mask" role="presentation" onclick={() => (dislikeSheetVisible = false)}>
-        <div class="dislike-sheet" role="dialog" aria-label="不喜欢" onclick={(event) => event.stopPropagation()}>
-          <div class="sheet-head">
-            <span class="sheet-title">不喜欢这首歌？</span>
-            <button type="button" class="panel-close" aria-label="关闭" onclick={() => (dislikeSheetVisible = false)}>×</button>
-          </div>
-          <p class="sheet-song">{$playMusicInfo?.musicInfo?.name ?? ''} · {$playMusicInfo?.musicInfo?.singer ?? ''}</p>
-          <div class="sheet-options">
-            <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('justSkip')}>
-              <span class="sheet-opt-title">只换一首</span>
-              <span class="sheet-opt-sub">不记口味，马上跳过</span>
-            </button>
-            <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('song')}>
-              <span class="sheet-opt-title">不喜欢这首歌</span>
-              <span class="sheet-opt-sub">以后少推这首歌</span>
-            </button>
-            <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('singer')}>
-              <span class="sheet-opt-title">不喜欢这个歌手</span>
-              <span class="sheet-opt-sub"
-                >换掉待播里{currentSingerShort ? ` ${currentSingerShort} ` : '该歌手'}的歌</span
-              >
-            </button>
-            <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('version')}>
-              <span class="sheet-opt-title">只是不喜欢这个版本</span>
-              <span class="sheet-opt-sub">同歌其他版本还可以</span>
-            </button>
-            {#if inPresetTheme}
-              <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('theme')}>
-                <span class="sheet-opt-title">不想听这类主题</span>
-                <span class="sheet-opt-sub">退出当前主题，回到个人电台</span>
-              </button>
-            {:else}
-              <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('style')}>
-                <span class="sheet-opt-title">不想听这个曲风</span>
-                <span class="sheet-opt-sub">之后少推同风格的歌</span>
-              </button>
-            {/if}
-            <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('singer', { muteDays: 7 })}>
-              <span class="sheet-opt-title">7 天内别放这个歌手</span>
-              <span class="sheet-opt-sub">到期自动恢复</span>
-            </button>
-          </div>
-          <div class="sheet-reasons">
-            <span class="sheet-reasons-label">原因（可选，帮电台学得更准）</span>
-            <div class="sheet-reason-chips">
-              {#each DISLIKE_REASON_TAGS as tag (tag)}
-                <button
-                  type="button"
-                  class="reason-chip"
-                  class:active={dislikeReasonTag === tag}
-                  onclick={() => (dislikeReasonTag = dislikeReasonTag === tag ? '' : tag)}>{tag}</button
-                >
-              {/each}
-            </div>
-          </div>
-          <button
-            type="button"
-            class="taste-link"
-            onclick={() => {
-              dislikeSheetVisible = false
-              openTastePanel()
-            }}
-          >
-            管理我的电台口味 ›
-          </button>
-        </div>
-      </div>
+      <DislikeSheet
+        onclose={() => (dislikeSheetVisible = false)}
+        onresult={setUndoInfo}
+        onopentaste={() => {
+          dislikeSheetVisible = false
+          tastePanelVisible = true
+        }}
+      />
     {/if}
     {#if tastePanelVisible}
-      <div class="overlay-panel taste-panel">
-        <div class="panel-header">
-          <span>我的电台口味</span>
-          <div class="panel-header-actions">
-            <button type="button" class="panel-action" onclick={() => void clearAllTaste()}>全部清空</button>
-            <button type="button" class="panel-close" onclick={() => (tastePanelVisible = false)}>×</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          <p class="taste-desc">这里记录电台从你的「不喜欢」里学到的东西，可随时撤销。</p>
-          <h4 class="taste-heading">临时封禁歌手（{tasteData.muted.length}）</h4>
-          {#if tasteData.muted.length}
-            {#each tasteData.muted as muted (muted.name)}
-              <div class="taste-row">
-                <span class="taste-row-text">{muted.name}<small> · 至 {formatTasteDate(muted.until)}</small></span>
-                <button type="button" class="taste-row-btn" onclick={() => removeTasteMute(muted.name)}>解除</button>
-              </div>
-            {/each}
-          {:else}
-            <p class="taste-empty">暂无</p>
-          {/if}
-          {#each TASTE_SIGNAL_SECTIONS as section (section.kind)}
-            <h4 class="taste-heading">{section.label}（{tasteData.signals[section.kind].length}）</h4>
-            {#if tasteData.signals[section.kind].length}
-              {#each tasteData.signals[section.kind].slice(0, 50) as key (key)}
-                <div class="taste-row">
-                  <span class="taste-row-text">{formatSignalKey(section.kind, key)}</span>
-                  <button type="button" class="taste-row-btn" onclick={() => void removeTasteSignal(section.kind, key)}
-                    >移除</button
-                  >
-                </div>
-              {/each}
-            {:else}
-              <p class="taste-empty">暂无</p>
-            {/if}
-          {/each}
-          <h4 class="taste-heading">最近记录（{tasteData.log.length}）</h4>
-          {#if tasteData.log.length}
-            {#each tasteData.log.slice(0, 20) as entry, idx (entry.at + '-' + idx)}
-              <div class="taste-row taste-log-row">
-                <span class="taste-row-text">{tasteLogText(entry)}</span>
-                <span class="taste-row-time">{formatTasteTime(entry.at)}</span>
-              </div>
-            {/each}
-          {:else}
-            <p class="taste-empty">暂无</p>
-          {/if}
-        </div>
-      </div>
+      <TastePanel onclose={() => (tastePanelVisible = false)} />
     {/if}
   </div>
 {/if}
@@ -2340,167 +2072,11 @@
       opacity: 0.6;
     }
   }
-  .sheet-mask {
-    position: absolute;
-    inset: 0;
-    z-index: 20;
-    display: flex;
-    align-items: flex-end;
-    justify-content: center;
-    background: rgb(0 0 0 / 42%);
-  }
-  .dislike-sheet {
-    width: 100%;
-    max-width: 520px;
-    max-height: 82%;
-    padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px));
-    overflow-y: auto;
-    background: var(--color-content-background);
-    border-radius: 18px 18px 0 0;
-    animation: undo-slide-up 0.2s ease;
-  }
-  .sheet-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .sheet-title {
-    font-size: 15px;
-    font-weight: 600;
-  }
-  .sheet-song {
-    margin: 2px 0 10px;
-    overflow: hidden;
-    font-size: 12px;
-    color: var(--color-font-label);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .sheet-options {
-    display: flex;
-    flex-flow: column nowrap;
-    gap: 6px;
-  }
-  .sheet-opt {
-    display: flex;
-    flex-flow: column nowrap;
-    gap: 1px;
-    align-items: flex-start;
-    padding: 9px 12px;
-    text-align: left;
-    cursor: pointer;
-    background: var(--color-primary-background);
-    border: 1px solid transparent;
-    border-radius: 12px;
-
-    &:active {
-      border-color: var(--color-primary-alpha-500);
-    }
-  }
-  .sheet-opt-title {
-    font-size: 14px;
-    color: var(--color-font);
-  }
-  .sheet-opt-sub {
-    font-size: 11px;
-    color: var(--color-font-label);
-  }
-  .sheet-reasons {
-    margin-top: 10px;
-  }
-  .sheet-reasons-label {
-    font-size: 11px;
-    color: var(--color-font-label);
-  }
-  .sheet-reason-chips {
-    display: flex;
-    flex-flow: row wrap;
-    gap: 6px;
-    margin-top: 6px;
-  }
-  .reason-chip {
-    padding: 4px 12px;
-    font-size: 12px;
-    color: var(--color-font-label);
-    cursor: pointer;
-    background: var(--color-primary-background);
-    border: 1px solid transparent;
-    border-radius: 999px;
-
-    &.active {
-      color: var(--color-primary);
-      border-color: var(--color-primary);
-    }
-  }
-  .taste-link {
-    display: block;
-    width: 100%;
-    padding: 10px 0 2px;
-    margin-top: 8px;
-    font-size: 12px;
-    color: var(--color-primary);
-    text-align: center;
-    cursor: pointer;
-    background: transparent;
-    border: none;
-  }
-  .taste-desc {
-    margin: 2px 0 10px;
-    font-size: 12px;
-    color: var(--color-font-label);
-  }
-  .taste-heading {
-    margin: 14px 0 4px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--color-font);
-  }
-  .taste-row {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    justify-content: space-between;
-    padding: 7px 2px;
-    border-bottom: 1px solid var(--color-border);
-  }
-  .taste-row-text {
-    min-width: 0;
-    overflow: hidden;
-    font-size: 13px;
-    color: var(--color-font);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-
-    small {
-      font-size: 11px;
-      color: var(--color-font-label);
-    }
-  }
-  .taste-row-btn {
-    flex: none;
-    padding: 3px 10px;
-    font-size: 12px;
-    color: var(--color-primary);
-    cursor: pointer;
-    background: transparent;
-    border: 1px solid var(--color-primary-alpha-500);
-    border-radius: 999px;
-
-    &:active {
-      opacity: 0.7;
-    }
-  }
-  .taste-row-time {
-    flex: none;
-    font-size: 11px;
-    color: var(--color-font-label);
-  }
-  .taste-empty {
-    padding: 4px 2px;
-    margin: 0;
-    font-size: 12px;
-    color: var(--color-font-label);
-    opacity: 0.8;
+  .dislike-btn {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
   }
   @keyframes undo-slide-up {
     from {
@@ -3577,39 +3153,6 @@
     flex: none;
     font-size: 10px;
     opacity: 0.7;
-  }
-  .theme-desc {
-    margin: 4px 0 12px;
-    font-size: 12px;
-    color: var(--color-font-label);
-  }
-  .theme-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
-  }
-  .theme-option {
-    padding: 9px 4px;
-    font-size: 13px;
-    color: var(--color-font);
-    white-space: nowrap;
-    cursor: pointer;
-    background: var(--color-primary-background);
-    border: 1px solid transparent;
-    border-radius: 10px;
-    transition:
-      color 0.2s ease,
-      border-color 0.2s ease,
-      background-color 0.2s ease;
-
-    &:active {
-      border-color: var(--color-primary-alpha-500);
-    }
-    &.active {
-      color: var(--color-primary);
-      background: color-mix(in srgb, var(--color-primary) 12%, transparent);
-      border-color: var(--color-primary);
-    }
   }
   .played-timeline {
     flex: none;

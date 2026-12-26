@@ -133,7 +133,7 @@ console.log(`Allowed Public Paths:
       .join('\n  ') || '  No Paths'
   }
 `)
-console.log(`Login Password: ${global.anylisten.config.password || 'No Password'}
+console.log(`Login Password: ${global.anylisten.config.password ? '****** (已设置)' : 'No Password'}
 `)
 
 if (import.meta.env.DEV) {

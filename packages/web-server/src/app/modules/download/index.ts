@@ -285,22 +285,32 @@ const startDownloadTask = async (item: AnyListen.Download.ListItem, presetUrl?: 
 }
 
 // 服务重启后：未完成的任务自动续传（利用已下载的半截文件断点续传），不再直接标成失败
+// 并发限制为 2，避免启动瞬间把所有任务一起取链把音源打爆
 const resumeInterruptedTasks = async () => {
   const list = await workers.dbService.getDownloadList().catch(() => [])
-  for (const item of list) {
-    if (item.status !== 'run' && item.status !== 'waiting') continue
-    if (!item.metadata?.musicInfo || !item.metadata?.filePath) continue
-    item.status = 'waiting'
-    item.statusText = ''
-    updateItem(item)
-    sendAction({ action: 'progress', data: item })
-    void startDownloadTask(item).catch((err: Error) => {
-      item.status = 'error'
-      item.statusText = err.message || 'resume failed'
+  const pending = list.filter(
+    (item) => (item.status === 'run' || item.status === 'waiting') && !!item.metadata?.musicInfo && !!item.metadata?.filePath
+  )
+  if (!pending.length) return
+  let cursor = 0
+  const runWorker = async () => {
+    while (cursor < pending.length) {
+      const item = pending[cursor++]!
+      item.status = 'waiting'
+      item.statusText = ''
       updateItem(item)
-      sendAction({ action: 'error', data: item })
-    })
+      sendAction({ action: 'progress', data: item })
+      try {
+        await startDownloadTask(item)
+      } catch (err) {
+        item.status = 'error'
+        item.statusText = (err as Error).message || 'resume failed'
+        updateItem(item)
+        sendAction({ action: 'error', data: item })
+      }
+    }
   }
+  await Promise.all(Array.from({ length: Math.min(2, pending.length) }, () => runWorker()))
 }
 
 const init = () => {
@@ -342,7 +352,7 @@ export const downloadMusic = async (
   if (existing) throw new Error(`已存在相同歌曲：${existing}`)
   item.metadata.filePath = path.join(saveDir, item.metadata.fileName)
   const addMusicLocationType = appState.appSetting['list.addMusicLocationType']
-  void workers.dbService.downloadInfoSave([item], addMusicLocationType)
+  await workers.dbService.downloadInfoSave([item], addMusicLocationType)
   sendAction({ action: 'start', data: item })
   await startDownloadTask(item)
   return item.id

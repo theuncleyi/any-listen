@@ -1,5 +1,7 @@
 import fs, { type ReadStream } from 'node:fs'
+import { lookup } from 'node:dns/promises'
 import type { IncomingHttpHeaders } from 'node:http'
+import { isIP } from 'node:net'
 import { PassThrough } from 'node:stream'
 
 import { getMimeType } from '@any-listen/common/mime'
@@ -233,9 +235,49 @@ export const proxyRequest = async (name: string, rawHeaders?: IncomingHttpHeader
   }
 }
 
+// SSRF 防护：只允许 http/https 且目标必须是公网地址（拒绝 localhost / 内网 / 链路本地 / ULA 等）
+const isPrivateAddress = (ip: string): boolean => {
+  const addr = ip.toLowerCase()
+  if (addr === '::1' || addr === '::' || addr === '0.0.0.0') return true
+  if (addr.startsWith('127.') || addr.startsWith('10.') || addr.startsWith('192.168.') || addr.startsWith('169.254.')) {
+    return true
+  }
+  if (addr.startsWith('172.')) {
+    const second = Number(addr.split('.')[1])
+    if (second >= 16 && second <= 31) return true
+  }
+  if (/^f[cd][0-9a-f]{2}:/.test(addr) || /^fe80:/.test(addr)) return true
+  if (addr.startsWith('::ffff:')) return isPrivateAddress(addr.slice(7))
+  return false
+}
+const isPublicHttpUrl = async (rawUrl: string): Promise<boolean> => {
+  let target: URL
+  try {
+    target = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') return false
+  const host = target.hostname.replace(/^\[|\]$/g, '')
+  if (!host) return false
+  if (/^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i.test(host)) return false
+  if (isIP(host)) return !isPrivateAddress(host)
+  try {
+    const addrs = await lookup(host, { all: true, verbatim: true })
+    if (!addrs.length) return false
+    return addrs.every((entry) => !isPrivateAddress(entry.address))
+  } catch {
+    return false
+  }
+}
+
 export const proxyRequestByUrl = async (url: string, rawHeaders?: IncomingHttpHeaders): Promise<Result | null> => {
   if (url.length > 4096 || !isUrl(url)) {
     logs.ProxyService.logcat.warn(`Invalid URL: ${url}`)
+    return null
+  }
+  if (!(await isPublicHttpUrl(url))) {
+    logs.ProxyService.logcat.warn(`Blocked private/invalid proxy target: ${url}`)
     return null
   }
 

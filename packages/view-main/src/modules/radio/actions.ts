@@ -901,11 +901,11 @@ const pickExploreArtistFrom = (artists: string[], affinity?: Map<string, number>
   const fresh = available.filter((a) => !recentQuerySingers.includes(a))
   const pool = fresh.length ? fresh : available
   if (!pool.length) return ''
-  if (!affinity?.size) return pickRandom(pool, 1)[0] ?? ''
-  // 口味加权抽样：收藏/播放统计里常听的歌手更容易被选作搜索种子；再乘以 Thompson 采样系数（完播多→更常被搜）
+  // 口味加权抽样：收藏/播放统计里常听的歌手更容易被选作搜索种子；再乘以 Thompson 采样系数（冷启动也有探索性）
   let total = 0
   const weights = pool.map((artist) => {
-    const w = (0.4 + (affinity.get(artist) ?? 0)) * getArtistThompsonFactor(artist)
+    const base = affinity?.size ? 0.4 + (affinity.get(artist) ?? 0) : 1
+    const w = base * getArtistThompsonFactor(artist)
     total += w
     return w
   })

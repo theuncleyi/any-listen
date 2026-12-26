@@ -71,6 +71,8 @@ let unregistered = createUnsubscriptionSet()
 export const initPlaybackHandoff = () => {
   onRelease(unregistered.clear.bind(unregistered))
   onPlayerCreated(() => {
+    // 播放器重建时先清掉上一次注册的 interval / 监听，避免重复注册泄漏
+    unregistered.clear()
     handoffState.myDeviceId = getDeviceId()
     unregistered.register((unregistered) => {
       const reportTimer = window.setInterval(() => {

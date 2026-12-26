@@ -25,6 +25,8 @@ const verifyByKey = async (token: string, ip: string, userAgent: string) => {
 }
 
 const verifyByCode = async (ctx: AnyListen.RequestContext, userPwd: string, pwd: string) => {
+  // 未配置登录密码时禁止登录（否则「空密码 + salt 的 hash」即可通过校验）
+  if (!global.anylisten.config.password) return null
   if (userPwd != toSha256(pwd)) return null
   let keyInfo = createClientInfo(ctx)
   const token = await createToken(
