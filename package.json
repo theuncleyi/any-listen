@@ -20,7 +20,8 @@
     "pub:desktop": "pnpm -F @shared/publish pub --type=desktop --commit",
     "pub:web": "pnpm -F @shared/publish pub --type=web-server --commit",
     "fmt": "oxfmt",
-    "test:e2e": "node tests/e2e/smoke.mjs"
+    "test:e2e": "node tests/e2e/smoke.mjs",
+    "test:e2e:radio": "node tests/e2e/radio.mjs"
   },
   "devDependencies": {
     "@any-listen/eslint": "workspace:@shared/eslint@^",
