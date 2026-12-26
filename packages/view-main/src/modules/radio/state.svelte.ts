@@ -54,6 +54,8 @@ export interface RadioStoreState {
   heartbeatClues: AnyListen.Music.MusicInfo[]
   /** 心动线索权重（默认 1；可调 2 / 0.5） */
   heartbeatClueWeights: Record<string, number>
+  /** 场景电台的曲风 key（如 guofeng / cantonese；null = 未开启场景模式） */
+  sceneStyle: string | null
   mode: RadioMode
   lastDislike: RadioLastDislike | null
   /** 每首歌的推荐理由（key = musicInfo.id） */
@@ -72,6 +74,7 @@ export const radioState = $state<RadioStoreState>({
   heartbeatSong: null,
   heartbeatClues: [],
   heartbeatClueWeights: {},
+  sceneStyle: null,
   mode: loadMode(),
   lastDislike: null,
   reasons: {},

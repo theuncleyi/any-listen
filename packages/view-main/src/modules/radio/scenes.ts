@@ -1,11 +1,7 @@
-// 场景电台：按曲风从手机收藏里挑种子歌开启心动电台
-import { LIST_IDS } from '@any-listen/common/constants'
-
-import { showNotify } from '@/components/apis/notify'
-import { getListMusics } from '@/modules/musicLibrary/actions'
+// 场景电台：按曲风开启限定风格的电台（复用电台引擎的场景模式，不是心动模式）
 import { primeAudioElement } from '@/plugins/player'
 
-import { inferStyleFromSinger, showRadioFeedbackHint, startHeartbeatRadio } from './actions'
+import { showRadioFeedbackHint, startRadio } from './actions'
 
 export interface RadioScene {
   key: string
@@ -19,18 +15,14 @@ export const RADIO_SCENES: RadioScene[] = [
   { key: 'rap', label: '说唱' },
 ]
 
+export const getSceneLabel = (styleKey: string | null): string =>
+  styleKey ? (RADIO_SCENES.find((scene) => scene.key === styleKey)?.label ?? styleKey) : ''
+
 export const startSceneRadio = async (styleKey: string) => {
+  const scene = RADIO_SCENES.find((item) => item.key === styleKey)
+  if (!scene) return
+  // 在用户点击的手势回调栈内同步激活音频元素，避免 await 之后丢失自动播放权限
   primeAudioElement()
-  const label = RADIO_SCENES.find((scene) => scene.key === styleKey)?.label ?? '场景'
-  const loveSongs = await getListMusics(LIST_IDS.LOVE).catch(() => [] as AnyListen.Music.MusicInfo[])
-  const styleSongs = loveSongs.filter((song) => inferStyleFromSinger(song.singer) === styleKey)
-  const pool = styleSongs.length ? styleSongs : loveSongs
-  if (!pool.length) {
-    showNotify(`先在手机收藏里收藏几首喜欢的歌，再开启「${label}」场景电台`)
-    return
-  }
-  const clue = pool[Math.floor(Math.random() * pool.length)]
-  if (!clue) return
-  showRadioFeedbackHint(`场景电台 · ${label}`)
-  await startHeartbeatRadio(clue)
+  showRadioFeedbackHint(`场景电台 · ${scene.label}`)
+  await startRadio({ scene: scene.key })
 }

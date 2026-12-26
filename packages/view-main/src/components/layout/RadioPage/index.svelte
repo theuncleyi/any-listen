@@ -15,7 +15,7 @@
   import { appState } from '@/modules/app/store/state'
   import { getWeeklyReport, type WeeklyReport } from '@/modules/radio/feedback'
   import { extractAmbientColors } from '@/modules/radio/ambient'
-  import { RADIO_SCENES, startSceneRadio } from '@/modules/radio/scenes'
+  import { RADIO_SCENES, getSceneLabel, startSceneRadio } from '@/modules/radio/scenes'
   import { getExtensionConfigValues } from '@/shared/ipc/extension'
   import { getSongPlatform, runSourceProbeNow } from '@/modules/radio/platformHealth'
   import { getCurrentTime, getDuration, getSrc } from '@/plugins/player'
@@ -28,6 +28,7 @@
     dislikeRadioMusic,
     exitHeartbeatMode,
     exitRadio,
+    exitSceneRadio,
     isHeartbeatAutoCluesEnabled,
     refreshRadioQueue,
     removeHeartbeatClue,
@@ -42,6 +43,7 @@
   let queueVisible = $state(false)
   let reportVisible = $state(false)
   let report = $state<WeeklyReport | null>(null)
+  const sceneLabel = $derived(getSceneLabel(radioState.sceneStyle))
   const STYLE_LABELS: Record<string, string> = {
     pop: '华语流行',
     cantonese: '粤语',
@@ -592,6 +594,10 @@
             >{$t('radio__heartbeat_anchor', { name: radioState.heartbeatSong.name })} · {radioState.heartbeatSong.singer}{#if radioState.heartbeatClues.length > 1} · {$t('radio__heartbeat_clue_count', { n: radioState.heartbeatClues.length })}{/if}</span
           >
         </div>
+      {:else if radioState.sceneStyle}
+        <div class="scene-pill">
+          <span class="scene-pill-text">场景电台 · {sceneLabel}</span>
+        </div>
       {:else}
         <span></span>
       {/if}
@@ -654,15 +660,26 @@
             <p class="feedback-hint">{radioState.feedbackHint}</p>
           {/if}
           {#if !radioState.heartbeat}
-            <button
-              type="button"
-              class="heartbeat-chip"
-              aria-label={$t('radio__heartbeat_mode')}
-              onclick={() => void ($playMusicInfo?.musicInfo && startHeartbeatRadio($playMusicInfo.musicInfo))}
-            >
-              <SvgIcon name="love" />
-              {$t('radio__heartbeat_mode')}
-            </button>
+            {#if radioState.sceneStyle}
+              <button
+                type="button"
+                class="heartbeat-chip scene-exit-chip"
+                aria-label={`退出场景电台 ${sceneLabel}`}
+                onclick={() => void exitSceneRadio()}
+              >
+                退出场景 · {sceneLabel}
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="heartbeat-chip"
+                aria-label={$t('radio__heartbeat_mode')}
+                onclick={() => void ($playMusicInfo?.musicInfo && startHeartbeatRadio($playMusicInfo.musicInfo))}
+              >
+                <SvgIcon name="love" />
+                {$t('radio__heartbeat_mode')}
+              </button>
+            {/if}
           {:else}
             <div class="heartbeat-actions-row">
               <button type="button" class="hb-mini" onclick={() => void exitHeartbeatMode()}>
@@ -748,7 +765,12 @@
           <div class="scene-row">
             <span class="scene-label">场景电台</span>
             {#each RADIO_SCENES as scene (scene.key)}
-              <button type="button" class="scene-chip" onclick={() => void startSceneRadio(scene.key)}>{scene.label}</button>
+              <button
+                type="button"
+                class="scene-chip"
+                class:active={radioState.sceneStyle === scene.key}
+                onclick={() => void startSceneRadio(scene.key)}>{scene.label}</button
+              >
             {/each}
           </div>
         </div>
@@ -1020,6 +1042,26 @@
     }
   }
   .heartbeat-clue-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scene-pill {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+    justify-self: center;
+    max-width: min(58vw, 420px);
+    min-width: 0;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--color-primary);
+    background-color: color-mix(in srgb, var(--color-primary) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--color-primary) 30%, transparent);
+    border-radius: 999px;
+  }
+  .scene-pill-text {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -2217,6 +2259,13 @@
     -webkit-backdrop-filter: blur(18px) saturate(150%);
     backdrop-filter: blur(18px) saturate(150%);
   }
+  .scene-pill {
+    background: color-mix(in srgb, var(--color-primary) 16%, transparent);
+    border-color: color-mix(in srgb, var(--color-primary) 34%, transparent);
+    box-shadow: 0 6px 24px color-mix(in srgb, var(--color-primary) 20%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
+    backdrop-filter: blur(18px) saturate(150%);
+  }
   .content {
     padding: 2px 16px calc(10px + env(safe-area-inset-bottom, 0px));
     gap: 0;
@@ -2959,6 +3008,10 @@
     &:active {
       color: var(--color-primary);
       border-color: var(--color-primary-alpha-500);
+    }
+    &.active {
+      color: var(--color-primary);
+      border-color: var(--color-primary);
     }
   }
   .played-timeline {
