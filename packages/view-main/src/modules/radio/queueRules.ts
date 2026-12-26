@@ -313,3 +313,14 @@ export const arrangeEnergyArc = (songs: AnyListen.Music.MusicInfo[]): AnyListen.
   }
   return result
 }
+
+export const shuffleList = <T>(list: T[]): T[] => {
+  const arr = [...list]
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
+export const pickRandom = <T>(list: T[], count: number): T[] => shuffleList(list).slice(0, count)
+

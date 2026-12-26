@@ -109,6 +109,14 @@ async function main() {
     )
     return page.evaluate(() => document.querySelector('.undo-bar .undo-text')?.textContent?.trim() ?? '')
   }
+  const waitLog = async (needle, timeout = 30000) => {
+    const start = Date.now()
+    while (Date.now() - start < timeout) {
+      if (radioLogs.some((l) => l.includes(needle))) return true
+      await sleep(300)
+    }
+    return false
+  }
 
   try {
     console.log(`\nRadio regression against ${BASE_URL}`)
@@ -151,8 +159,9 @@ async function main() {
       await page.waitForTimeout(600)
       if (await page.locator('.building-box').count()) await waitIdle()
     }
-    assert(radioLogs.some((l) => l.includes('[radio] queries')), '个人电台慢路径生成搜索查询')
-    assert(radioLogs.some((l) => l.includes('[radio] anchor query')), '个人电台命中「最近爱听锚点」')
+    assert(await waitLog('[radio] queries'), '个人电台慢路径生成搜索查询')
+    assert(await waitLog('[radio] anchor query'), '个人电台命中「最近爱听锚点」')
+    if (await page.locator('.building-box').count()) await waitIdle()
 
     // 2. Thompson 老虎机：播 2 秒后快跳，检查 radioBanditV1 落盘
     await waitProgress()
