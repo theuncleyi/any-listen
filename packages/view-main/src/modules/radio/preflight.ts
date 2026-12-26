@@ -315,6 +315,9 @@ export const preflightPlayableBatch = async (
   const ruleRejected: AnyListen.Music.MusicInfo[] = []
   // 滑动窗口预检：谁先出结果先看谁，凑够 want 首立即返回，不再等慢歌/整批 Promise.all
   const MAX_INFLIGHT = 4
+  // 整批预检总预算 25 秒：源全挂/全慢时不能一路串行硬等（曾出现超过 4 分钟仍卡在 building），
+  // 超时先返回已拿到的结果，上层会用未验证兜底歌开播
+  const deadline = Date.now() + 25_000
   let nextStart = 0
   let consumed = 0
   const inFlight: Array<{ idx: number; promise: Promise<{ idx: number; ok: boolean }> }> = []
@@ -326,7 +329,15 @@ export const preflightPlayableBatch = async (
   }
   pump()
   while (inFlight.length && accepted.length < want) {
-    const { idx, ok } = await Promise.race(inFlight.map((entry) => entry.promise))
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    let raceTimer: ReturnType<typeof setTimeout> | null = null
+    const timeoutResult = new Promise<{ idx: number; ok: boolean }>((resolve) => {
+      raceTimer = setTimeout(() => resolve({ idx: -1, ok: false }), remaining)
+    })
+    const { idx, ok } = await Promise.race([...inFlight.map((entry) => entry.promise), timeoutResult])
+    if (raceTimer != null) clearTimeout(raceTimer)
+    if (idx < 0) break
     const pos = inFlight.findIndex((entry) => entry.idx === idx)
     if (pos >= 0) inFlight.splice(pos, 1)
     consumed = Math.max(consumed, idx + 1)
