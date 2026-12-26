@@ -19,11 +19,13 @@
     "pub": "pnpm -F @shared/publish pub --commit",
     "pub:desktop": "pnpm -F @shared/publish pub --type=desktop --commit",
     "pub:web": "pnpm -F @shared/publish pub --type=web-server --commit",
-    "fmt": "oxfmt"
+    "fmt": "oxfmt",
+    "test:e2e": "node tests/e2e/smoke.mjs"
   },
   "devDependencies": {
     "@any-listen/eslint": "workspace:@shared/eslint@^",
     "oxfmt": "^0.81.0",
+    "playwright-core": "1.66.1",
     "prettier-plugin-organize-imports": "^4.3.0"
   },
   "engines": {
