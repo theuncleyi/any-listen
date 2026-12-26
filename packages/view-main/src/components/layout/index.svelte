@@ -11,6 +11,7 @@
   import PlaybackHandoffPill from '@/components/common/PlaybackHandoffPill.svelte'
   import LyricZen from '@/components/layout/PlayDetail/LyricZen/index.svelte'
   import { asideDrawer } from '@/modules/app/drawer.svelte'
+  import { useSettingValue } from '@/modules/setting/reactive.svelte'
   import { playing } from '@/modules/player/reactive.svelte'
   import { isShowPlayDetail } from '@/modules/playDetail/reactive.svelte'
   import { radioState } from '@/modules/radio/state.svelte'
@@ -52,6 +53,17 @@
   // 新首页（排行榜）：每次进入都隐藏残留的底部播放条，只有首页内主动播放才唤起
   $effect(() => {
     if ($location === '/') homeState.showPlayerBar = false
+  })
+
+  // 全站主题：把当前播放器皮肤（黑金/暗夜/青玉/玫瑰/晨光）挂到 #root 上，
+  // 由全局 skins.less 覆盖 --color-primary* 变量，整个 app 跟随皮肤主色
+  const PLAYER_SKINS = ['gold', 'noir', 'jade', 'rose', 'dawn'] as const
+  const playerSkin = useSettingValue('player.skin')
+  $effect(() => {
+    const root = document.getElementById('root')
+    if (!root) return
+    const skin = playerSkin.val ?? 'gold'
+    for (const s of PLAYER_SKINS) root.classList.toggle(`player-skin-${s}`, skin === s)
   })
 </script>
 

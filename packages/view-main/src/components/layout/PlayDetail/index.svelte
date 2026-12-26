@@ -21,7 +21,6 @@
   let bgSrc = $state<string>()
   const isDynamicBackground = useSettingValue('playDetail.isDynamicBackground')
   const playerSkin = useSettingValue('player.skin')
-  const PLAYER_SKINS = ['gold', 'noir', 'jade', 'rose', 'dawn'] as const
   const SKIN_OPTIONS = [
     { id: 'gold', label: '黑金', bg: '#15110c', accent: '#d4a24c' },
     { id: 'noir', label: '暗夜', bg: '#0e1524', accent: '#6ea8ff' },
@@ -43,12 +42,6 @@
     return () => {
       window.removeEventListener('anylisten-skin-picker-open', open)
     }
-  })
-  $effect(() => {
-    const root = document.getElementById('root')
-    if (!root) return
-    const skin = playerSkin.val ?? 'gold'
-    for (const s of PLAYER_SKINS) root.classList.toggle(`player-skin-${s}`, skin === s)
   })
   const hidePlayDtail = useHidePlayDtail()
   let domContainer: HTMLElement | null = $state(null)
@@ -234,7 +227,7 @@
     {#if skinPickerOpen}
       <div class="skin-mask" role="presentation" onclick={() => (skinPickerOpen = false)}>
         <div class="skin-picker" role="dialog" aria-label="播放器皮肤" onclick={(event) => event.stopPropagation()}>
-          <div class="skin-title">播放器皮肤</div>
+          <div class="skin-title">主题与皮肤</div>
           <div class="skin-options">
             {#each SKIN_OPTIONS as opt (opt.id)}
               <button
@@ -249,7 +242,7 @@
               </button>
             {/each}
           </div>
-          <div class="skin-tip">点按即刻生效 · 点空白处关闭</div>
+          <div class="skin-tip">点按即刻生效，播放器与全站主色一起切换 · 点空白处关闭</div>
         </div>
       </div>
     {/if}
