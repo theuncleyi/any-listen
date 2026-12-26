@@ -184,18 +184,18 @@ export interface RadioStyleRadio {
 
 export const RADIO_STYLES: RadioStyleRadio[] = [
   // 最初的五个曲风排在最前
-  { key: 'guofeng', label: '古风', pool: 'guofeng', keywords: ['古风', '国风'] },
-  { key: 'cantonese', label: '粤语', pool: 'cantonese', keywords: ['粤语歌', '港乐'] },
-  { key: 'pop', label: '华语', pool: 'pop', keywords: ['华语流行', '流行歌曲'] },
-  { key: 'western', label: '欧美', pool: 'western', keywords: ['英文歌', '欧美音乐'] },
-  { key: 'rap', label: '说唱', pool: 'rap', keywords: ['说唱', '嘻哈'] },
-  { key: 'country', label: '乡村', pool: 'country', keywords: ['乡村音乐', 'country'] },
-  { key: 'japanese', label: '日语', style: 'other', artists: JA_ARTISTS, keywords: ['日语歌', '日文歌'] },
-  { key: 'korean', label: '韩语', style: 'other', artists: KO_ARTISTS, keywords: ['韩语歌', '韩文歌'] },
-  { key: 'folk', label: '民谣', artists: FOLK_ARTISTS, keywords: ['民谣', '民谣歌曲'] },
-  { key: 'rock', label: '摇滚', artists: ROCK_ARTISTS, keywords: ['摇滚', '摇滚乐队'] },
-  { key: 'rnb', label: 'R&B', artists: RNB_ARTISTS, keywords: ['R&B', '节奏布鲁斯'] },
-  { key: 'edm', label: '电音', artists: EDM_ARTISTS, keywords: ['电音', '电子音乐'] },
+  { key: 'guofeng', label: '古风', pool: 'guofeng', keywords: ['古风', '国风', '中国风', '戏腔', '仙侠', '江湖'] },
+  { key: 'cantonese', label: '粤语', pool: 'cantonese', keywords: ['粤语歌', '港乐', '经典粤语', '粤语情歌', '广东歌'] },
+  { key: 'pop', label: '华语', pool: 'pop', keywords: ['华语流行', '流行歌曲', '经典华语', '华语新歌', '情歌'] },
+  { key: 'western', label: '欧美', pool: 'western', keywords: ['英文歌', '欧美音乐', '英文流行', '经典英文歌', '英文摇滚'] },
+  { key: 'rap', label: '说唱', pool: 'rap', keywords: ['说唱', '嘻哈', '中文说唱', 'rap', 'trap'] },
+  { key: 'country', label: '乡村', pool: 'country', keywords: ['乡村音乐', 'country', '乡村民谣', '经典乡村'] },
+  { key: 'japanese', label: '日语', style: 'other', artists: JA_ARTISTS, keywords: ['日语歌', '日文歌', '日系', 'J-POP', '动漫歌曲'] },
+  { key: 'korean', label: '韩语', style: 'other', artists: KO_ARTISTS, keywords: ['韩语歌', '韩文歌', 'K-POP', '韩剧OST', '韩国舞曲'] },
+  { key: 'folk', label: '民谣', artists: FOLK_ARTISTS, keywords: ['民谣', '民谣歌曲', '校园民谣', '独立民谣', '吉他民谣'] },
+  { key: 'rock', label: '摇滚', artists: ROCK_ARTISTS, keywords: ['摇滚', '摇滚乐队', '经典摇滚', '华语摇滚', '英伦摇滚'] },
+  { key: 'rnb', label: 'R&B', artists: RNB_ARTISTS, keywords: ['R&B', '节奏布鲁斯', 'R&B情歌', 'soul'] },
+  { key: 'edm', label: '电音', artists: EDM_ARTISTS, keywords: ['电音', '电子音乐', '电音舞曲', 'EDM', '电子舞曲'] },
 ]
 
 /** 场景电台 / 心情电台：歌手池 + 主题关键词 */
@@ -206,7 +206,7 @@ export interface RadioPreset {
   style: string
   /** 该主题的歌手池：搜到的这位歌手的歌整体贴合 */
   artists: string[]
-  /** 主题关键词：额外搜 1 条发现池外贴合主题的歌 */
+  /** 主题关键词（每批随机抽 2 条，不限歌手，发现池外贴合主题的歌） */
   keywords: string[]
 }
 export type RadioScene = RadioPreset
@@ -243,7 +243,7 @@ export const RADIO_SCENES: RadioScene[] = [
       'Avril Lavigne',
       'Charlie Puth',
     ],
-    keywords: ['在路上', '早安', '出发'],
+    keywords: ['在路上', '早安', '出发', '上班路上', '清晨', '通勤'],
   },
   {
     key: 'drive',
@@ -278,7 +278,7 @@ export const RADIO_SCENES: RadioScene[] = [
       'Avril Lavigne',
       'Linkin Park',
     ],
-    keywords: ['自驾', '公路', '兜风'],
+    keywords: ['自驾', '公路', '兜风', '旅行', '出发', '远行'],
   },
   {
     key: 'workout',
@@ -312,7 +312,7 @@ export const RADIO_SCENES: RadioScene[] = [
       'Eminem',
       'Fall Out Boy',
     ],
-    keywords: ['跑步', '健身', '励志'],
+    keywords: ['跑步', '健身', '励志', '运动', '活力', '加油'],
   },
   {
     key: 'cafe',
@@ -346,7 +346,7 @@ export const RADIO_SCENES: RadioScene[] = [
       'Sia',
       'Bruno Mars',
     ],
-    keywords: ['咖啡厅', '午后', '慵懒'],
+    keywords: ['咖啡厅', '午后', '慵懒', '下午茶', '慢生活', '安静'],
   },
   {
     key: 'bedtime',
@@ -380,7 +380,7 @@ export const RADIO_SCENES: RadioScene[] = [
       'Jack Johnson',
       'Norah Jones',
     ],
-    keywords: ['晚安', '睡前', '安静'],
+    keywords: ['晚安', '睡前', '安静', '夜色', '好梦', '深夜'],
   },
   {
     key: 'party',
@@ -414,7 +414,7 @@ export const RADIO_SCENES: RadioScene[] = [
       'Rihanna',
       'Black Eyed Peas',
     ],
-    keywords: ['派对', '聚会', '嗨歌'],
+    keywords: ['派对', '聚会', '嗨歌', 'KTV', '舞曲', '蹦迪'],
   },
   {
     key: 'morning',
@@ -448,7 +448,7 @@ export const RADIO_SCENES: RadioScene[] = [
       'Jack Johnson',
       'Norah Jones',
     ],
-    keywords: ['清晨', '早安', '阳光'],
+    keywords: ['清晨', '早安', '阳光', '早晨', '醒来', '晨跑'],
   },
   {
     key: 'rainy',
@@ -482,7 +482,7 @@ export const RADIO_SCENES: RadioScene[] = [
       'Billie Eilish',
       'Coldplay',
     ],
-    keywords: ['雨天', '下雨', '窗外'],
+    keywords: ['雨天', '下雨', '窗外', '雨', '想你', '思念'],
   },
 ]
 
@@ -518,7 +518,7 @@ export const RADIO_MOODS: RadioMood[] = [
       '五月天',
       '阿肆',
     ],
-    keywords: ['治愈系', '温暖', '治愈'],
+    keywords: ['治愈系', '温暖', '治愈', '阳光', '温柔', '暖心'],
   },
   {
     key: 'sad',
@@ -554,7 +554,7 @@ export const RADIO_MOODS: RadioMood[] = [
       '张信哲',
       '光良',
     ],
-    keywords: ['伤感', '失恋', '伤感情歌'],
+    keywords: ['伤感', '失恋', '伤感情歌', '失恋歌曲', '难过', '心碎'],
   },
   {
     key: 'latenight',
@@ -594,7 +594,7 @@ export const RADIO_MOODS: RadioMood[] = [
       'Lana Del Rey',
       'Radiohead',
     ],
-    keywords: ['深夜', '夜车', '失眠'],
+    keywords: ['深夜', '夜车', '失眠', '晚安', '夜色', '孤独'],
   },
   {
     key: 'energetic',
@@ -627,7 +627,7 @@ export const RADIO_MOODS: RadioMood[] = [
       'Carly Rae Jepsen',
       'Ariana Grande',
     ],
-    keywords: ['元气', '欢快', '快乐'],
+    keywords: ['元气', '欢快', '快乐', '阳光', '活力', '青春'],
   },
   {
     key: 'hype',
@@ -663,7 +663,7 @@ export const RADIO_MOODS: RadioMood[] = [
       'Panic! At The Disco',
       'Twenty One Pilots',
     ],
-    keywords: ['热血', '燃', '战歌'],
+    keywords: ['热血', '燃', '战歌', '励志', '奋斗', '高燃'],
   },
   {
     key: 'romance',
@@ -701,7 +701,7 @@ export const RADIO_MOODS: RadioMood[] = [
       'Maroon 5',
       'Jason Mraz',
     ],
-    keywords: ['甜蜜情歌', '恋爱', '甜歌'],
+    keywords: ['甜蜜情歌', '恋爱', '甜歌', '告白', '情歌', '心动'],
   },
   {
     key: 'nostalgic',
@@ -739,7 +739,7 @@ export const RADIO_MOODS: RadioMood[] = [
       'Beyond',
       '小虎队',
     ],
-    keywords: ['怀旧金曲', '经典老歌', '90年代'],
+    keywords: ['怀旧金曲', '经典老歌', '90年代', '回忆', '老歌', '青春回忆'],
   },
   {
     key: 'chill',
@@ -775,7 +775,7 @@ export const RADIO_MOODS: RadioMood[] = [
       'Sia',
       'Corinne Bailey Rae',
     ],
-    keywords: ['咖啡厅', '慵懒', '放松'],
+    keywords: ['咖啡厅', '慵懒', '放松', '慢生活', '惬意', '午后'],
   },
 ]
 

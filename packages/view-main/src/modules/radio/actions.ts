@@ -1010,6 +1010,8 @@ interface RadioQuery {
   isTag?: boolean
   /** 这条查询所属的风格流（pop/cantonese/guofeng/western/rap/country/other/random/taste/heartbeat） */
   style?: string
+  /** 搜索结果页码（默认 1） */
+  page?: number
 }
 
 const rememberQuerySinger = (name?: string) => {
@@ -1020,7 +1022,70 @@ const rememberQuerySinger = (name?: string) => {
   if (recentQuerySingers.length > 4) recentQuerySingers.shift()
 }
 
-// 曲风电台查询：2 条曲风关键词（不限歌手，发现池外同曲风歌）+ 3 位曲风歌手池里的歌手
+// ---- 主题歌手自生长池：从关键词搜索结果里挖掘未收录的歌手，后续批次直接按歌手搜索（越用池子越大）----
+const THEME_ARTISTS_KEY = 'radioThemeDiscoveredArtists'
+const THEME_ARTISTS_MAX = 80
+interface ThemeArtistStore {
+  [themeId: string]: { artists: string[]; at: number }
+}
+let themeArtistsCache: ThemeArtistStore | null = null
+const loadThemeArtists = (): ThemeArtistStore => {
+  if (themeArtistsCache) return themeArtistsCache
+  try {
+    const raw = JSON.parse(localStorage.getItem(THEME_ARTISTS_KEY) ?? '{}') as unknown
+    themeArtistsCache = raw && typeof raw === 'object' ? (raw as ThemeArtistStore) : {}
+  } catch {
+    themeArtistsCache = {}
+  }
+  return themeArtistsCache
+}
+const saveThemeArtists = () => {
+  try {
+    localStorage.setItem(THEME_ARTISTS_KEY, JSON.stringify(themeArtistsCache ?? {}))
+  } catch {}
+}
+const themeIdOf = (kind: RadioThemeKind, key: string) => `${kind}:${key}`
+const getDiscoveredThemeArtists = (themeId: string): string[] => {
+  const entry = loadThemeArtists()[themeId]
+  return Array.isArray(entry?.artists) ? entry.artists : []
+}
+const pickDiscoveredArtist = (themeId: string, excludeNorms: Set<string>): string => {
+  const pool = getDiscoveredThemeArtists(themeId).filter(
+    (name) => !excludeNorms.has(normalizeTag(name)) && !recentQuerySingers.includes(name)
+  )
+  return pickRandom(pool, 1)[0] ?? ''
+}
+const mineThemeArtists = (themeId: string, songs: AnyListen.Music.MusicInfo[], keyword?: string) => {
+  const store = loadThemeArtists()
+  const entry = store[themeId] ?? { artists: [], at: 0 }
+  const known = new Set(entry.artists.map((name) => normalizeTag(name)))
+  const keywordNorm = keyword ? normalizeTag(keyword) : ''
+  let added = 0
+  for (const song of songs) {
+    for (const part of splitSingers(song.singer ?? '')) {
+      const name = part.trim()
+      if (name.length < 2 || name.length > 20) continue
+      if (/未知|unknown|佚名|群星|various/i.test(name)) continue
+      // 歌手字段就是搜索关键词本身：基本是元数据串位，不收
+      if (keywordNorm && normalizeTag(name) === keywordNorm) continue
+      // 被快跳负反馈拉黑的歌手不再收录，避免池子越挖越偏
+      if (getSingerFeedbackMultiplier(name) < 0.85) continue
+      const norm = normalizeTag(name)
+      if (known.has(norm)) continue
+      known.add(norm)
+      entry.artists.unshift(name)
+      added++
+    }
+  }
+  if (!added) return
+  if (entry.artists.length > THEME_ARTISTS_MAX) entry.artists.length = THEME_ARTISTS_MAX
+  entry.at = Date.now()
+  store[themeId] = entry
+  saveThemeArtists()
+  console.log('[radio] theme artists discovered', { themeId, added, total: entry.artists.length })
+}
+
+// 曲风电台查询：2 条曲风关键词（不限歌手，发现池外同曲风歌）+ 1 位自生长池歌手 + 2 位曲风歌手池里的歌手
 const buildStyleQueries = (data: RadioData, styleKey: string): RadioQuery[] => {
   const preset = RADIO_STYLES.find((item) => item.key === styleKey)
   const style = preset?.style ?? preset?.pool ?? styleKey
@@ -1029,12 +1094,18 @@ const buildStyleQueries = (data: RadioData, styleKey: string): RadioQuery[] => {
     : (STYLE_STREAM_POOLS.find((p) => p.key === (preset?.pool ?? styleKey))?.artists ?? [])
   const queries: RadioQuery[] = []
   for (const keyword of pickRandom(preset?.keywords ?? [], 2)) {
-    queries.push({ text: keyword, style, isTag: true })
+    // 每隔几轮翻到第 2 页，拿同一关键词下更深的结果
+    queries.push({ text: keyword, style, isTag: true, page: Math.random() < 0.4 ? 2 : 1 })
   }
+  const curThemeId = themeIdOf(themeKind ?? 'style', themeKey ?? styleKey)
+  const curatedNorms = new Set(artists.map((a) => normalizeTag(a)))
+  const discovered = pickDiscoveredArtist(curThemeId, curatedNorms)
+  if (discovered) queries.push({ text: discovered, style })
   if (!artists.length) return uniqQueries(queries)
   const singerAffinity = buildSingerAffinity(data)
   const chosen = new Set<string>()
-  for (let i = 0; i < 3 && chosen.size < artists.length; i++) {
+  const poolSlots = discovered ? 2 : 3
+  for (let i = 0; i < poolSlots && chosen.size < artists.length; i++) {
     const artist = pickExploreArtistFrom(
       artists.filter((a) => !chosen.has(a)),
       singerAffinity
@@ -1046,15 +1117,20 @@ const buildStyleQueries = (data: RadioData, styleKey: string): RadioQuery[] => {
   return uniqQueries(queries)
 }
 
-// 场景/心情电台查询：2 条主题关键词（不限歌手）+ 3 位该主题歌手池里的歌手（口味加权、自动轮换避开最近搜过的）
+// 场景/心情电台查询：2 条主题关键词（不限歌手）+ 1 位自生长池歌手 + 2 位该主题歌手池里的歌手
 const buildPresetQueries = (data: RadioData, preset: RadioPreset): RadioQuery[] => {
   const singerAffinity = buildSingerAffinity(data)
   const queries: RadioQuery[] = []
   for (const keyword of pickRandom(preset.keywords, 2)) {
-    queries.push({ text: keyword, style: preset.style, isTag: true })
+    queries.push({ text: keyword, style: preset.style, isTag: true, page: Math.random() < 0.4 ? 2 : 1 })
   }
+  const curThemeId = themeIdOf(themeKind ?? 'scene', themeKey ?? preset.key)
+  const curatedNorms = new Set(preset.artists.map((a) => normalizeTag(a)))
+  const discovered = pickDiscoveredArtist(curThemeId, curatedNorms)
+  if (discovered) queries.push({ text: discovered, style: preset.style })
   const chosen = new Set<string>()
-  for (let i = 0; i < 3 && chosen.size < preset.artists.length; i++) {
+  const poolSlots = discovered ? 2 : 3
+  for (let i = 0; i < poolSlots && chosen.size < preset.artists.length; i++) {
     const artist = pickExploreArtistFrom(
       preset.artists.filter((a) => !chosen.has(a)),
       singerAffinity
@@ -1246,7 +1322,12 @@ const uniqQueries = (queries: RadioQuery[]): RadioQuery[] => {
     const text = query.text.trim()
     if (!text || seen.has(text)) continue
     seen.add(text)
-    result.push({ text, isTag: query.isTag, ...(query.style ? { style: query.style } : {}) })
+    result.push({
+      text,
+      isTag: query.isTag,
+      ...(query.style ? { style: query.style } : {}),
+      ...(query.page ? { page: query.page } : {}),
+    })
   }
   return result
 }
@@ -1334,7 +1415,9 @@ const searchOnlineSongs = async (queries: RadioQuery[]): Promise<RadioQueryResul
     queries.forEach((query, qi) => {
       const picked = sources.length > 1 ? pickRandom(sources, 2) : sources
       // 搜索缓存：相同搜索词 10 分钟内直接复用，省掉重复网络往返
-      const cached = query.isTag ? undefined : searchQueryCache.get(query.text)
+      const page = query.page ?? 1
+      const cacheKey = page > 1 ? `${query.text}#p${page}` : query.text
+      const cached = query.isTag ? undefined : searchQueryCache.get(cacheKey)
       if (cached && Date.now() - cached.at < SEARCH_CACHE_TTL) {
         taskResults[qi]?.push(...cached.list)
         finished += picked.length
@@ -1344,7 +1427,7 @@ const searchOnlineSongs = async (queries: RadioQuery[]): Promise<RadioQueryResul
         const queryTitle = query.isTag ? normalizeTitle(query.text) : ''
         void waitWithFallback(
           (async () => {
-            const { promise } = search(source.extensionId, source.id, query.text, '', 1, 45)
+            const { promise } = search(source.extensionId, source.id, query.text, '', page, 45)
             const res = await promise
             let list = res.list ?? []
             if (queryTitle) list = list.filter((item) => normalizeTitle(item.name ?? '', item.singer) !== queryTitle)
@@ -1360,7 +1443,7 @@ const searchOnlineSongs = async (queries: RadioQuery[]): Promise<RadioQueryResul
           if (done) return
           taskResults[qi]?.push(...list)
           if (list.length && !query.isTag) {
-            searchQueryCache.set(query.text, { at: Date.now(), list: [...(taskResults[qi] ?? [])] })
+            searchQueryCache.set(cacheKey, { at: Date.now(), list: [...(taskResults[qi] ?? [])] })
           }
           // 等所有查询都返回再汇总（或到 8 秒上限兜底）：提前在第一条查询凑够 24 条就结束时，
           // 慢一点的其余查询结果会被整个丢弃，只剩一个歌手的歌，队列直接退化成 1-2 首
@@ -1525,6 +1608,10 @@ const collectStreamPools = (
     if (songs.length) {
       const style = query.style ?? 'other'
       for (const song of songs) setSongStyle(song, style)
+      // 主题电台的关键词搜索结果：挖出未收录歌手扩充自生长池（下次批次直接按歌手搜索）
+      if (query.isTag && themeKind && themeKey && !heartbeatClues) {
+        mineThemeArtists(themeIdOf(themeKind, themeKey), songs, query.text)
+      }
       streams.push({ style, songs })
     }
   }
@@ -2557,7 +2644,7 @@ const playRadioQueue = async (): Promise<boolean> => {
     void appendExplorationSongs(listId, data, usedKeys, queue.length < 5 ? 0 : Math.max(2, Math.round(queue.length * 0.25)))
   }
   if (remaining?.length) {
-    void fillRadioQueueBackground(listId, data, remaining, Math.max(0, 10 - queue.length))
+    void fillRadioQueueBackground(listId, data, remaining, Math.max(0, (themeKind ? 12 : 10) - queue.length))
   }
   return true
 }
@@ -2662,7 +2749,9 @@ export const checkReplenishRadioQueue = () => {
   const listId = String(playerState.playInfo.listId ?? '')
   if (!listId.startsWith('radio_')) return
   const remaining = playerState.playList.length - 1 - playerState.playInfo.index
-  if (remaining > REPLENISH_THRESHOLD) return
+  // 主题电台（曲风/场景/心情）多补一些：队列更厚，每轮关键词/歌手轮换也能更快铺开
+  const threshold = themeKind ? 9 : REPLENISH_THRESHOLD
+  if (remaining > threshold) return
   void replenishRadioQueue(listId)
 }
 
@@ -2712,9 +2801,10 @@ const replenishRadioQueue = async (listId: string) => {
       )
       .filter((list) => list.length)
     const interleaved = mmrOrder(interleaveOrderedStreams(orderedStreams), { lambda: getAdaptiveMmrLambda() })
-    // 边预检边入队：每通过 3 首立即追加到待播（不等凑满 10 首），待播实时增长、不断流
+    // 边预检边入队：每通过 3 首立即追加到待播（不等凑满），待播实时增长、不断流
+    const batchMax = themeKind ? 12 : REPLENISH_BATCH_MAX
     let remaining = interleaved
-    for (let round = 0; round < 4 && appended < REPLENISH_BATCH_MAX && remaining.length; round++) {
+    for (let round = 0; round < 4 && appended < batchMax && remaining.length; round++) {
       if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
       const tracker = createQueueTracker(playerState.playList)
       const pre = await preflightPlayableBatch(remaining, 3, tracker)
