@@ -99,6 +99,29 @@ export const getStyleFeedbackMultiplier = (style?: string): number => {
 
 export const getSongStyle = (song: { name?: string; singer?: string }): string => songStyles[songKeyOf(song)] ?? ''
 
+/** 手动调整风格反馈（「不想听这个曲风」= 负值；撤销 = 正值） */
+export const bumpStyleFeedback = (style: string | undefined, delta: number): void => {
+  if (!style || !delta) return
+  bump(styleFeedback, style, delta)
+  saveJson(STYLE_KEY, styleFeedback)
+  scheduleCloudPush()
+}
+
+/** 清空所有负面风格反馈（口味面板「全部清空」用） */
+export const clearStyleDislikes = (): void => {
+  let changed = false
+  for (const key of Object.keys(styleFeedback)) {
+    if ((styleFeedback[key]?.score ?? 0) < 0) {
+      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+      delete styleFeedback[key]
+      changed = true
+    }
+  }
+  if (!changed) return
+  saveJson(STYLE_KEY, styleFeedback)
+  scheduleCloudPush()
+}
+
 // ---- 听歌统计（周报）：按天记录 ----
 interface DayStats {
   songs: number

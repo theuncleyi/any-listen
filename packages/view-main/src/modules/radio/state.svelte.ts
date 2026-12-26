@@ -12,13 +12,24 @@ const loadMode = (): RadioMode => {
   return 'personal'
 }
 
-export type RadioDislikeReason = 'song' | 'singer' | 'version'
+export type RadioDislikeReason = 'song' | 'singer' | 'version' | 'style'
 
 export interface RadioLastDislike {
   kind: RadioDislikeReason
   name: string
   singer: string
   keys: string[]
+  /** style 类型：被降权的曲风与本次权重变化（撤销时反向恢复） */
+  style?: string
+  styleDelta?: number
+  /** 本次连带从待播移除的歌曲及原位置（撤销时按原位置放回） */
+  removedItems?: Array<{ item: AnyListen.Player.PlayMusicInfo; index: number }>
+  /** 临时封禁到期时间（撤销时解除） */
+  mutedUntil?: number
+  /** 附带原因标签（太吵 / 太慢 / 听腻了 / 风格不对） */
+  reason?: string
+  /** 操作时的播放列表 id（撤销恢复队列前校验，避免误写别的列表） */
+  listId?: string
 }
 
 export type RadioReasonKind =
@@ -66,6 +77,8 @@ export interface RadioStoreState {
   buffering: boolean
   /** 听歌反馈提示（完整听完/快跳后短暂展示） */
   feedbackHint: string
+  /** 同会话内连续快跳同一歌手 2 首后，询问是否少推该歌手 */
+  skipPrompt: { singer: string; count: number } | null
 }
 
 export const radioState = $state<RadioStoreState>({
@@ -82,6 +95,7 @@ export const radioState = $state<RadioStoreState>({
   reasons: {},
   buffering: false,
   feedbackHint: '',
+  skipPrompt: null,
 })
 
 export const saveRadioMode = (_mode: RadioMode) => {

@@ -41,6 +41,7 @@ import {
   getSongStyle,
   getStyleFeedbackMultiplier,
   isRecentlyPlayed,
+  bumpStyleFeedback,
   recordHeartbeatDislike,
   setHeartbeatLearningContext,
   setSongStyle,
@@ -53,7 +54,17 @@ import { t2s } from './t2s'
 import { getExtensionConfigValues, updateExtensionSettings } from '@/shared/ipc/extension'
 import { ensureRadioSourceProbe, getPlatformHealth, getSongPlatform, isPlatformAccepted, recordPlatformResult } from './platformHealth'
 import { getSessionMultiplier, ignoreNextFastSkip, resetSessionSignals } from './sessionSignals'
-import { addSoftSignal, getSoftWeightMultiplier, loadSoftSignals, removeSoftSignal } from './softReduce'
+import {
+  addSoftSignal,
+  appendDislikeLog,
+  getSoftWeightMultiplier,
+  getVersionKey,
+  isSingerTempMuted,
+  loadSoftSignals,
+  muteSingerTemp,
+  removeSoftSignal,
+  unmuteSingers,
+} from './softReduce'
 import {
   JA_ARTISTS,
   KO_ARTISTS,
@@ -113,6 +124,9 @@ export const resetRadioRuntimeHeartbeat = () => {
   radioState.heartbeatSong = null
   radioState.heartbeatClues = []
   radioState.theme = null
+  radioState.skipPrompt = null
+  skipSingerCounts.clear()
+  skipPromptedSingers.clear()
 }
 let replenishing = false
 let radioBuildSeq = 0
@@ -475,6 +489,12 @@ const buildWeights = (
     if (platform) score *= 0.3 + getPlatformHealth(platform)
     // 听歌反馈闭环：听完/收藏加权，快跳/切歌降权（跨会话记忆，14 天半衰期）
     score *= getSingerFeedbackMultiplier(song.singer) * getSongFeedbackMultiplier(song)
+    // 主题电台的「不喜欢」学习：在某个曲风/场景/心情里点名不喜欢的歌手/风格/语种，同主题后续排歌降权
+    const themeCtx = themeContextKey()
+    if (themeCtx) {
+      const avoidStyle = getSongStyle(song) || inferStyleFromSinger(song.singer)
+      score *= getHeartbeatAvoidMultiplier(themeCtx, song, avoidStyle, getSongLang(song, avoidStyle))
+    }
     // 同一首歌的多个版本（不同现场/翻唱/专辑）：按版本数均摊降权，避免几十首其实全是同曲目的版本
     const versionCount = titleCounts.get(normalizeTitle(song.name ?? '', song.singer)) ?? 1
     if (versionCount > 1) score /= versionCount
@@ -865,8 +885,10 @@ const computeHeartbeatMatch = (
 }
 
 const pickExploreArtistFrom = (artists: string[], affinity?: Map<string, number>): string => {
-  const fresh = artists.filter((a) => !recentQuerySingers.includes(a))
-  const pool = fresh.length ? fresh : artists
+  // 临时封禁中的歌手不再作为搜索种子
+  const available = artists.filter((a) => !isSingerTempMuted(a))
+  const fresh = available.filter((a) => !recentQuerySingers.includes(a))
+  const pool = fresh.length ? fresh : available
   if (!pool.length) return ''
   if (!affinity?.size) return pickRandom(pool, 1)[0] ?? ''
   // 口味加权抽样：收藏/播放统计里常听的歌手更容易被选作搜索种子
@@ -1045,15 +1067,29 @@ const saveThemeArtists = () => {
   } catch {}
 }
 const themeIdOf = (kind: RadioThemeKind, key: string) => `${kind}:${key}`
+const themeContextKey = () => (themeKind && themeKey ? `theme:${themeKind}:${themeKey}` : '')
 const getDiscoveredThemeArtists = (themeId: string): string[] => {
   const entry = loadThemeArtists()[themeId]
   return Array.isArray(entry?.artists) ? entry.artists : []
 }
 const pickDiscoveredArtist = (themeId: string, excludeNorms: Set<string>): string => {
   const pool = getDiscoveredThemeArtists(themeId).filter(
-    (name) => !excludeNorms.has(normalizeTag(name)) && !recentQuerySingers.includes(name)
+    (name) => !excludeNorms.has(normalizeTag(name)) && !recentQuerySingers.includes(name) && !isSingerTempMuted(name)
   )
   return pickRandom(pool, 1)[0] ?? ''
+}
+/** 把歌手从当前主题的自生长池里剔除（用户点「不喜欢这个歌手」时调用） */
+const removeDiscoveredThemeArtist = (singer: string | undefined) => {
+  if (!themeKind || !themeKey) return
+  const store = loadThemeArtists()
+  const entry = store[themeIdOf(themeKind, themeKey)]
+  if (!entry?.artists?.length) return
+  const drop = new Set(splitSingers(singer ?? '').map((s) => normalizeTag(s)))
+  if (!drop.size) return
+  const next = entry.artists.filter((name) => !drop.has(normalizeTag(name)))
+  if (next.length === entry.artists.length) return
+  entry.artists = next
+  saveThemeArtists()
 }
 const mineThemeArtists = (themeId: string, songs: AnyListen.Music.MusicInfo[], keyword?: string) => {
   const store = loadThemeArtists()
@@ -1068,6 +1104,8 @@ const mineThemeArtists = (themeId: string, songs: AnyListen.Music.MusicInfo[], k
       if (/未知|unknown|佚名|群星|various/i.test(name)) continue
       // 歌手字段就是搜索关键词本身：基本是元数据串位，不收
       if (keywordNorm && normalizeTag(name) === keywordNorm) continue
+      // 临时封禁中的歌手不再收进自生长池
+      if (isSingerTempMuted(name)) continue
       // 被快跳负反馈拉黑的歌手不再收录，避免池子越挖越偏
       if (getSingerFeedbackMultiplier(name) < 0.85) continue
       const norm = normalizeTag(name)
@@ -2669,10 +2707,53 @@ export const showRadioFeedbackHint = (text: string) => {
   }, 4000)
 }
 /** 快跳负反馈即时作用于待播队列：把待播里同歌手的歌移出（最多 3 首），空位交给补给 */
+// ---- 同会话连续快跳同一歌手 2 首 → 主动询问「以后少推这个歌手？」----
+const skipSingerCounts = new Map<string, number>()
+const skipPromptedSingers = new Set<string>()
+const trackSkipPrompt = (skipped: AnyListen.Music.MusicInfo) => {
+  for (const raw of splitSingers(skipped.singer ?? '')) {
+    const key = normalizeTag(raw)
+    if (!key || isSingerTempMuted(raw)) continue
+    const count = (skipSingerCounts.get(key) ?? 0) + 1
+    skipSingerCounts.set(key, count)
+    if (count >= 2 && !skipPromptedSingers.has(key)) {
+      skipPromptedSingers.add(key)
+      radioState.skipPrompt = { singer: raw, count }
+      break
+    }
+  }
+}
+export const dismissSkipPrompt = () => {
+  radioState.skipPrompt = null
+}
+/** 采纳「以后少推这个歌手」：用户已跳过，不依赖当前歌曲，直接写歌手软降权并清待播 */
+export const applySkipPrompt = async (): Promise<boolean> => {
+  const prompt = radioState.skipPrompt
+  if (!prompt) return false
+  radioState.skipPrompt = null
+  const singer = prompt.singer
+  await addSoftSignal('singer', { singer })
+  removeDiscoveredThemeArtist(singer)
+  const themeCtx = themeContextKey()
+  if (themeCtx) recordHeartbeatDislike(themeCtx, { singer })
+  const curIdx = playerState.playInfo.index
+  const ids: string[] = []
+  for (let i = curIdx + 1; i < playerState.playList.length; i++) {
+    const item = playerState.playList[i]
+    if (!item || item.playLater) continue
+    if (isSameSinger(item.musicInfo.singer ?? '', singer)) ids.push(item.itemId)
+  }
+  if (ids.length) await removePlayListMusic(ids).catch(() => {})
+  appendDislikeLog({ at: Date.now(), kind: 'singer', reason: '连续跳过', name: '', singer, ...(ids.length ? { removed: ids.length } : {}) })
+  showRadioFeedbackHint(`已记下：少推 ${singer} 的歌`)
+  return true
+}
+
 export const onRadioFastSkip = (skipped: AnyListen.Music.MusicInfo) => {
   if (!radioState.active) return
   const listId = String(playerState.playInfo.listId ?? '')
   if (!listId.startsWith('radio_')) return
+  trackSkipPrompt(skipped)
   const curIdx = playerState.playInfo.index
   const singer = skipped.singer ?? ''
   if (!singer) return
@@ -2880,6 +2961,7 @@ export const startRadio = async (
   syncHeartbeatState()
   radioState.building = true
   radioState.lastDislike = null
+  radioState.skipPrompt = null
   let ok = false
   try {
     ok = await playRadioQueue()
@@ -2944,6 +3026,9 @@ export const exitRadio = () => {
   heartbeatExtraClues = []
   themeKind = null
   themeKey = null
+  radioState.skipPrompt = null
+  skipSingerCounts.clear()
+  skipPromptedSingers.clear()
   setHeartbeatLearningContext('')
   if (prevPlayMethod != null) {
     const method = prevPlayMethod
@@ -2975,22 +3060,134 @@ export const setRadioMode = async (mode: RadioMode) => {
   }
 }
 
-export const dislikeRadioMusic = async (reason: RadioDislikeReason): Promise<RadioLastDislike | null> => {
+export interface RadioDislikeOptions {
+  /** 附带原因标签：太吵 / 太慢 / 听腻了 / 风格不对 */
+  reason?: string
+  /** >0 时同时临时封禁这个歌手 N 天 */
+  muteDays?: number
+}
+
+/** 收集待播里需要连带清掉的歌（只在当前播放位置之后、非稍后播放） */
+const collectDislikeRemovedItems = (
+  reason: RadioDislikeReason,
+  info: AnyListen.Music.MusicInfo,
+  styleKey?: string
+): Array<{ item: AnyListen.Player.PlayMusicInfo; index: number }> => {
+  const list = playerState.playList
+  const curIdx = playerState.playInfo.index
+  const infoTitle = normalizeTitle(info.name ?? '', info.singer)
+  const singer = info.singer ?? ''
+  const versionKey = getVersionKey(info)
+  const removed: Array<{ item: AnyListen.Player.PlayMusicInfo; index: number }> = []
+  for (let i = curIdx + 1; i < list.length; i++) {
+    const item = list[i]
+    if (!item || item.playLater) continue
+    const target = item.musicInfo
+    let match = false
+    switch (reason) {
+      case 'song':
+        match = normalizeTitle(target.name ?? '', target.singer) === infoTitle
+        break
+      case 'singer':
+        match = isSameSinger(target.singer ?? '', singer)
+        break
+      case 'version':
+        match = getVersionKey(target) === versionKey
+        break
+      case 'style':
+        match = !!styleKey && (getSongStyle(target) || inferStyleFromSinger(target.singer)) === styleKey
+        break
+    }
+    if (match) removed.push({ item, index: i })
+  }
+  return removed
+}
+
+export const dislikeRadioMusic = async (
+  reason: RadioDislikeReason,
+  options: RadioDislikeOptions = {}
+): Promise<RadioLastDislike | null> => {
   const info = playerState.playMusicInfo?.musicInfo
   if (!info) return null
   const name = info.name ?? ''
   const singer = info.singer ?? ''
-  // 三个选项都是软信号（只影响之后电台生成时的权重，不写 dislike 规则、不影响播放列表），按 版本 < 歌手 < 歌曲 递增强度
-  const keys = await addSoftSignal(reason, info)
-  const entry: RadioLastDislike = { kind: reason, name, singer, keys }
-  radioState.lastDislike = entry
+  const songStyle = getSongStyle(info) || inferStyleFromSinger(singer)
+  let keys: string[] = []
+  let styleKey: string | undefined
+  let styleDelta = 0
+  const applyStylePenalty = (delta: number) => {
+    if (!songStyle) return
+    styleKey = songStyle
+    styleDelta += delta
+    bumpStyleFeedback(songStyle, delta)
+  }
+  if (reason === 'style') {
+    const style = songStyle || (themeKind === 'style' && themeKey ? themeKey : '')
+    if (!style) {
+      showNotify('暂时判断不出这首歌的曲风', 2)
+      return null
+    }
+    styleKey = style
+    styleDelta += -1.2
+    bumpStyleFeedback(style, -1.2)
+  } else {
+    // 软信号（只影响之后电台生成时的权重，不写 dislike 规则），按 版本 < 歌手 < 歌曲 递增强度
+    keys = await addSoftSignal(reason, info)
+  }
+  // 原因标签附加学习：风格不对/太吵 → 曲风负反馈；听腻了 → 这首歌本身也少推
+  if (options.reason === '风格不对') applyStylePenalty(-1)
+  else if (options.reason === '太吵') applyStylePenalty(-0.6)
+  else if (options.reason === '听腻了' && reason !== 'song' && reason !== 'singer') {
+    keys = [...keys, ...(await addSoftSignal('song', info))]
+  }
+  // 临时封禁歌手（到期自动恢复）
+  let mutedUntil: number | undefined
+  if (options.muteDays && options.muteDays > 0) {
+    const res = muteSingerTemp(singer, options.muteDays)
+    mutedUntil = res.until
+  }
+  if (reason === 'singer' || mutedUntil) removeDiscoveredThemeArtist(singer)
+  // 主题电台专属学习：记住在这个曲风/场景/心情里被点名不喜欢的歌手/风格/语种，同主题后续排歌降权
+  const themeCtx = themeContextKey()
+  if (themeCtx) {
+    recordHeartbeatDislike(themeCtx, info, songStyle, getSongLang(info, songStyle))
+  }
   // 心动专属不喜欢学习：记住这个线索上下文里被讨厌的歌手/风格/语种，后续排歌强力降权
   if (heartbeatMode && heartbeatSongClue) {
     const ctx = heartbeatContextKey(getActiveHeartbeatClues())
-    const styleKey = getSongStyle(info) || inferStyleFromSinger(singer)
-    const langKey = getSongLang(info, styleKey)
-    recordHeartbeatDislike(ctx, info, styleKey, langKey)
+    const langKey = getSongLang(info, songStyle)
+    recordHeartbeatDislike(ctx, info, songStyle, langKey)
   }
+  // 立刻清理待播里对应的歌（同歌名所有版本 / 该歌手全部 / 同版本 / 同曲风），撤销时按原位置放回
+  const surgeryStyle = styleKey ?? songStyle
+  let removedItems: RadioLastDislike['removedItems'] = []
+  if (reason !== 'style' || styleKey) {
+    removedItems = collectDislikeRemovedItems(reason, info, surgeryStyle)
+    if (removedItems.length) await removePlayListMusic(removedItems.map((r) => r.item.itemId)).catch(() => {})
+  }
+  const entry: RadioLastDislike = {
+    kind: reason,
+    name,
+    singer,
+    keys,
+    ...(styleKey ? { style: styleKey } : {}),
+    ...(styleDelta ? { styleDelta } : {}),
+    ...(removedItems.length ? { removedItems } : {}),
+    ...(mutedUntil ? { mutedUntil } : {}),
+    ...(options.reason ? { reason: options.reason } : {}),
+    listId: String(playerState.playInfo.listId ?? ''),
+  }
+  radioState.lastDislike = entry
+  appendDislikeLog({
+    at: Date.now(),
+    kind: reason,
+    ...(options.reason ? { reason: options.reason } : {}),
+    name,
+    singer,
+    ...(styleKey || songStyle ? { style: styleKey ?? songStyle } : {}),
+    ...(removedItems.length ? { removed: removedItems.length } : {}),
+    ...(mutedUntil ? { mutedUntil } : {}),
+  })
   // 点击后立即切到下一首
   window.setTimeout(() => {
     if (playerState.playMusicInfo?.musicInfo.id === info.id) {
@@ -3004,7 +3201,23 @@ export const dislikeRadioMusic = async (reason: RadioDislikeReason): Promise<Rad
 export const undoDislike = async (): Promise<boolean> => {
   const entry = radioState.lastDislike
   if (!entry) return false
-  await removeSoftSignal(entry.kind, entry.keys)
+  if (entry.kind === 'style') {
+    if (entry.style && entry.styleDelta) bumpStyleFeedback(entry.style, -entry.styleDelta)
+  } else {
+    await removeSoftSignal(entry.kind, entry.keys)
+  }
+  if (entry.kind !== 'style' && entry.style && entry.styleDelta) bumpStyleFeedback(entry.style, -entry.styleDelta)
+  if (entry.mutedUntil) unmuteSingers(splitSingers(entry.singer))
+  if (entry.removedItems?.length) {
+    // 仍停留在同一个电台列表里才恢复待播（按原位置升序放回）
+    const sameList = !entry.listId || String(playerState.playInfo.listId ?? '') === entry.listId
+    if (sameList) {
+      const items = [...entry.removedItems].sort((a, b) => a.index - b.index)
+      for (const { item, index } of items) {
+        await addPlayListMusic({ musics: [item], pos: index }).catch(() => {})
+      }
+    }
+  }
   radioState.lastDislike = null
   return true
 }

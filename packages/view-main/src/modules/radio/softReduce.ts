@@ -189,12 +189,154 @@ export const getSoftWeightMultiplier = (musicInfo: {
   singer?: string
   meta?: { albumName?: string }
 }) => {
-  if (!sets) return 1
   let multiplier = 1
-  if (sets.version.has(getVersionKey(musicInfo))) multiplier *= SOFT_MULTIPLIER.version
-  if (splitSingerNames(musicInfo.singer).some((singer) => sets!.singer.has(singer))) {
+  const singerParts = splitSingerNames(musicInfo.singer)
+  if (singerParts.some((singer) => isSingerTempMuted(singer))) multiplier *= 0.001
+  else if (sets && singerParts.some((singer) => sets!.singer.has(singer))) {
     multiplier *= SOFT_MULTIPLIER.singer
   }
+  if (!sets) return multiplier
+  if (sets.version.has(getVersionKey(musicInfo))) multiplier *= SOFT_MULTIPLIER.version
   if (sets.song.has(getSongKey(musicInfo))) multiplier *= SOFT_MULTIPLIER.song
   return multiplier
+}
+
+/** 当前生效的软信号（口味管理面板展示） */
+export const getSoftSignalEntries = (): Record<SoftSignalKind, string[]> => {
+  const result: Record<SoftSignalKind, string[]> = { version: [], singer: [], song: [] }
+  if (!sets) return result
+  for (const kind of KINDS) result[kind] = [...sets[kind]]
+  return result
+}
+
+/** 清空全部软信号 */
+export const clearSoftSignals = async () => {
+  await loadSoftSignals()
+  if (!sets) return
+  const pending: Array<Promise<void>> = []
+  for (const kind of KINDS) {
+    const keys = [...sets[kind]]
+    if (!keys.length) continue
+    sets[kind].clear()
+    pending.push(
+      updateRadioSoftSignal({ op: 'remove', kind, keys }).catch(() => {})
+    )
+  }
+  if (pending.length) await Promise.all(pending)
+}
+
+// ---- 临时封禁歌手（如 7 天别再放）：到期自动恢复 ----
+const TEMP_MUTE_KEY = 'radioTempMutedSingers'
+interface TempMuteEntry {
+  name: string
+  until: number
+}
+type TempMuteStore = Record<string, TempMuteEntry>
+let tempMuteCache: TempMuteStore | null = null
+const loadTempMutes = (): TempMuteStore => {
+  if (tempMuteCache) return tempMuteCache
+  try {
+    const raw = JSON.parse(localStorage.getItem(TEMP_MUTE_KEY) ?? '{}') as unknown
+    tempMuteCache = raw && typeof raw === 'object' ? (raw as TempMuteStore) : {}
+  } catch {
+    tempMuteCache = {}
+  }
+  return tempMuteCache
+}
+const saveTempMutes = () => {
+  try {
+    localStorage.setItem(TEMP_MUTE_KEY, JSON.stringify(tempMuteCache ?? {}))
+  } catch {}
+}
+const pruneTempMutes = (store: TempMuteStore) => {
+  const now = Date.now()
+  let changed = false
+  for (const key of Object.keys(store)) {
+    if (!store[key] || store[key].until <= now) {
+      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+      delete store[key]
+      changed = true
+    }
+  }
+  if (changed) saveTempMutes()
+}
+export const muteSingerTemp = (singer: string | undefined, days = 7): { names: string[]; until: number } => {
+  const store = loadTempMutes()
+  pruneTempMutes(store)
+  const until = Date.now() + Math.max(1, days) * 24 * 60 * 60 * 1000
+  const names: string[] = []
+  for (const raw of (singer ?? '').split(/[、,，&/／;；]+/).map((s) => s.trim()).filter(Boolean)) {
+    const norm = normalize(raw)
+    if (!norm) continue
+    store[norm] = { name: raw, until }
+    names.push(raw)
+  }
+  saveTempMutes()
+  return { names, until }
+}
+export const unmuteSingers = (names: string[]) => {
+  const store = loadTempMutes()
+  let changed = false
+  for (const name of names) {
+    const norm = normalize(name)
+    if (norm && store[norm]) {
+      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+      delete store[norm]
+      changed = true
+    }
+  }
+  if (changed) saveTempMutes()
+}
+export const isSingerTempMuted = (singer?: string): boolean => {
+  const store = loadTempMutes()
+  pruneTempMutes(store)
+  for (const part of (singer ?? '').split(/[、,，&/／;；]+/)) {
+    const norm = normalize(part)
+    if (norm && store[norm]) return true
+  }
+  return false
+}
+export const getTempMutedSingers = (): Array<{ name: string; until: number }> => {
+  const store = loadTempMutes()
+  pruneTempMutes(store)
+  return Object.values(store)
+    .filter((entry) => entry && entry.until > Date.now())
+    .sort((a, b) => a.until - b.until)
+    .map((entry) => ({ name: entry.name, until: entry.until }))
+}
+export const clearTempMutedSingers = () => {
+  tempMuteCache = {}
+  saveTempMutes()
+}
+
+// ---- 电台「不喜欢」历史记录（口味管理面板展示）----
+const DISLIKE_LOG_KEY = 'radioDislikeLog'
+export interface RadioDislikeLogEntry {
+  at: number
+  kind: string
+  reason?: string
+  name: string
+  singer: string
+  style?: string
+  removed?: number
+  mutedUntil?: number
+}
+export const getDislikeLog = (): RadioDislikeLogEntry[] => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DISLIKE_LOG_KEY) ?? '[]') as unknown
+    return Array.isArray(raw) ? (raw as RadioDislikeLogEntry[]) : []
+  } catch {
+    return []
+  }
+}
+export const appendDislikeLog = (entry: RadioDislikeLogEntry) => {
+  try {
+    const next = [entry, ...getDislikeLog()].slice(0, 60)
+    localStorage.setItem(DISLIKE_LOG_KEY, JSON.stringify(next))
+  } catch {}
+}
+export const clearDislikeLog = () => {
+  try {
+    localStorage.removeItem(DISLIKE_LOG_KEY)
+  } catch {}
 }
