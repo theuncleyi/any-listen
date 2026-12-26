@@ -1,5 +1,7 @@
 import { createAudio } from '@/plugins/player'
 
+import { initPlaybackHandoff } from '@/modules/playbackHandoff'
+
 import { initMediaDevice } from './mediaDevice'
 // import usePlayStatus from './usePlayStatus'
 import { initMediaSessionInfo } from './mediaSessionInfo'
@@ -29,6 +31,7 @@ export const initPlayer = () => {
   initPlayCmdAction()
   initVolume()
   initVolumeNormalize()
+  initPlaybackHandoff()
   initPlaybackRate()
   initProgress()
   initPreloadNextMusic()

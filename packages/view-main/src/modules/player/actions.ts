@@ -6,6 +6,7 @@ export {
   skipPrev,
   skipNext,
   seekTo,
+  playHandoffSession,
   playId,
   playIndex,
   playList,

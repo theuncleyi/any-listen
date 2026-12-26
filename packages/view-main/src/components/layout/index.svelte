@@ -8,6 +8,7 @@
   import DownloadToast from '@/components/common/DownloadToast.svelte'
   import UpdateToast from '@/components/common/UpdateToast.svelte'
   import AudioRecoveryToast from '@/components/common/AudioRecoveryToast.svelte'
+  import PlaybackHandoffPill from '@/components/common/PlaybackHandoffPill.svelte'
   import LyricZen from '@/components/layout/PlayDetail/LyricZen/index.svelte'
   import { asideDrawer } from '@/modules/app/drawer.svelte'
   import { playing } from '@/modules/player/reactive.svelte'
@@ -81,6 +82,7 @@
 <DownloadToast />
 <UpdateToast />
 <AudioRecoveryToast />
+<PlaybackHandoffPill />
 
 <style lang="less">
   #app-main {

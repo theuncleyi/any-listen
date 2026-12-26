@@ -1,3 +1,4 @@
+import { getPlaybackSessions, reportPlaybackSession } from '@/app/modules/playSession'
 import { getSyncWebDAVState, onWebDAVSyncStatusChanged, runSyncWebDAV } from '@/app/modules/sync'
 import { broadcast } from '@/modules/ipc/websocket'
 
@@ -18,6 +19,12 @@ export const createExposeSync = () => {
     },
     async runSyncWebDAV(event, getListMergeMode, getDislikeMergeMode) {
       return runSyncWebDAV(getListMergeMode, getDislikeMergeMode)
+    },
+    async reportPlaybackSession(event, session) {
+      reportPlaybackSession(session)
+    },
+    async getPlaybackSessions(event) {
+      return getPlaybackSessions()
     },
   } satisfies Partial<ExposeClientFunctions>
 }

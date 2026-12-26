@@ -34,5 +34,11 @@ export const createClientSync = (ipcSocket: IPCSocket) => {
         : undefined
       return ipcSocket.remoteQueueSync.runSyncWebDAV(proxyGetListMergeMode, proxyGetDislikeMergeMode)
     },
+    async reportPlaybackSession(session) {
+      return ipcSocket.remoteQueueSync.reportPlaybackSession(session)
+    },
+    async getPlaybackSessions() {
+      return ipcSocket.remoteQueueSync.getPlaybackSessions()
+    },
   } satisfies Partial<AnyListen.IPC.ServerIPC>
 }

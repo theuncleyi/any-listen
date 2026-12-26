@@ -2,6 +2,7 @@
 // import { checkMusicFileAvailable } from '@renderer/utils/music'
 
 import { LIST_IDS } from '@any-listen/common/constants'
+import { getFriendlySourceError } from '@any-listen/common/sourceError'
 import { createPlayMusicInfo, createPlayMusicInfoList } from '@any-listen/common/tools'
 import { getRandom } from '@any-listen/common/utils'
 import { checkPicUrl } from '@any-listen/web'
@@ -208,7 +209,7 @@ export const setMusicUrl = (musicInfo: AnyListen.Music.MusicInfo, isRefresh?: bo
         return
       }
       console.log(err)
-      commit.setStatusText(err.message)
+      commit.setStatusText(getFriendlySourceError(err.message))
       playerEvent.error()
       if (settingState.setting['player.autoSkipOnError']) addDelayNextTimeout()
     })
@@ -533,6 +534,42 @@ export const playId = (id: string, historyListIndex = -1) => {
   if (!target) return
   commit.setPlaying(true)
   handlePlayMusicInfo(target, historyListIndex)
+}
+
+/**
+ * 跨端播放接力：用另一台设备正在播放的歌曲/进度在本端继续播放
+ */
+export const playHandoffSession = async (session: AnyListen.IPCSync.PlaybackSession) => {
+  const musicInfo = session.musicInfo
+  if (!musicInfo?.id) return
+  const found = playerState.playList.find((m) => !m.playLater && m.musicInfo.id === musicInfo.id)
+  if (found) {
+    setPlayMusicInfo(found)
+    commit.setPlaying(true)
+    handlePlay()
+  } else {
+    const listId = session.listId ?? LIST_IDS.LAST_PLAYED
+    const source = (session.source as AnyListen.Player.SourceType | undefined) ?? 'local'
+    const newList = createPlayMusicInfoList({
+      musicInfos: [musicInfo],
+      listId,
+      source,
+      playLater: false,
+    })
+    commit.setPlayListMusic(newList)
+    commit.setIsLinkedList(true)
+    void setPlayListMusic({ list: newList, listId, source }).catch(() => {})
+    const target = newList[0]
+    if (!target) return
+    setPlayMusicInfo(target, 0)
+    commit.setPlaying(true)
+    handlePlay()
+  }
+  const progress = Math.max(0, Math.round(session.progress || 0))
+  if (progress > 3) {
+    // 通过「启动恢复进度」机制在音频真正开始播放时跳到对应位置
+    playerEvent.setProgress(progress, session.duration > 0 ? session.duration : undefined, true)
+  }
 }
 
 const randomNextMusicInfo = {

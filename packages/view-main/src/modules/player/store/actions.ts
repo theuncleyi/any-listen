@@ -56,6 +56,7 @@ export {
   dislikeMusic,
   pause,
   play,
+  playHandoffSession,
   playId,
   playIndex,
   playList,
