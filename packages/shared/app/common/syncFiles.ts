@@ -37,9 +37,30 @@ export const getSyncFileList = (name: string): string[] => {
   return files
 }
 
+const getFilesSignature = (files: string[]): string => {
+  const parts: string[] = []
+  for (const file of files) {
+    try {
+      const stat = fs.statSync(file)
+      parts.push(`${file}:${stat.size}:${stat.mtimeMs}`)
+    } catch {
+      parts.push(`${file}:missing`)
+    }
+  }
+  return parts.join('|')
+}
+
+export const getSyncFilesSignature = (name: string): string => getFilesSignature(getSyncFileList(name))
+
+// 读取结果按文件签名缓存：同步日志没变化时不必每次重新解析上百 KB 的 JSONL
+const opsCache = new Map<string, { signature: string; ops: unknown[] }>()
+
 export const readSyncOps = <T extends { t?: number }>(name: string, validate: (op: unknown) => op is T): T[] => {
-  const entries: Array<{ op: T; t: number; fileIdx: number; lineIdx: number }> = []
   const files = getSyncFileList(name)
+  const signature = getFilesSignature(files)
+  const cached = opsCache.get(name)
+  if (cached && cached.signature === signature) return cached.ops.slice() as T[]
+  const entries: Array<{ op: T; t: number; fileIdx: number; lineIdx: number }> = []
   for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
     let raw: string
     try {
@@ -61,7 +82,9 @@ export const readSyncOps = <T extends { t?: number }>(name: string, validate: (o
     }
   }
   entries.sort((a, b) => a.t - b.t || a.fileIdx - b.fileIdx || a.lineIdx - b.lineIdx)
-  return entries.map((entry) => entry.op)
+  const ops = entries.map((entry) => entry.op)
+  opsCache.set(name, { signature, ops })
+  return ops.slice()
 }
 
 export const appendSyncOps = (name: string, ops: object[]): void => {
@@ -69,6 +92,7 @@ export const appendSyncOps = (name: string, ops: object[]): void => {
   try {
     fs.mkdirSync(getSyncDir(), { recursive: true })
     fs.appendFileSync(getOwnSyncFile(name), `${ops.map((op) => JSON.stringify(op)).join('\n')}\n`)
+    opsCache.delete(name)
   } catch (err) {
     console.error(`[syncFiles] write ${name} sync failed:`, err)
   }

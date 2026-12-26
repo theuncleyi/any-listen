@@ -2,6 +2,7 @@ import { LIST_IDS } from '@any-listen/common/constants'
 import _Event, { type EventType } from '@any-listen/nodejs/Event'
 
 import { getDeviceId } from '../../common/deviceId'
+import { getSyncFilesSignature } from '../../common/syncFiles'
 import { verifyListCreate, verifyListDelete, verifyListUpdate, verifyMusicRemove } from '../extension/remoteListProvider'
 import type { DBSeriveTypes } from '../worker/utils'
 import {
@@ -13,6 +14,7 @@ import {
 import { appendLoveSyncAdd, appendLoveSyncRemove, readLoveSyncOps } from './loveSync'
 
 let dbService: DBSeriveTypes
+let lastLoveMergeSignature = ''
 
 // import {
 //   // getAllUserList as getAllUserListByDB,
@@ -356,6 +358,9 @@ export class Event extends _Event {
    * 合并同机另一实例写入的收藏（love）列表变更
    */
   async loveSyncMerge() {
+    // 同步日志没变化（文件签名一致）说明本端已收敛，直接跳过；避免每次读收藏都重跑整轮合并
+    const signature = getSyncFilesSignature('love')
+    if (signature === lastLoveMergeSignature) return
     const local = await dbService.getListMusics(LIST_IDS.LOVE)
     const ops = readLoveSyncOps()
     const localMap = new Map<string, AnyListen.Music.MusicInfo>(local.map((m) => [m.id, m]))
@@ -396,7 +401,10 @@ export class Event extends _Event {
     for (const [id, music] of workMap) {
       if (!localMap.has(id)) toAdd.push(music)
     }
-    if (!toRemove.length && !toAdd.length) return
+    if (!toRemove.length && !toAdd.length) {
+      lastLoveMergeSignature = getSyncFilesSignature('love')
+      return
+    }
     if (toRemove.length) {
       await dbService.musicsRemove(LIST_IDS.LOVE, toRemove)
       this.emitEvent('listAction', {
@@ -413,6 +421,7 @@ export class Event extends _Event {
     }
     this.list_music_changed([LIST_IDS.LOVE])
     this.list_changed()
+    lastLoveMergeSignature = getSyncFilesSignature('love')
   }
 
   /**
