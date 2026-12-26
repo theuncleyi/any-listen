@@ -4,6 +4,23 @@ import { SINGERS_RXP } from '@any-listen/common/constants'
 import { services } from '../../resources/shared'
 import { versionChars } from './versionChars'
 
+interface MusicSearchResult {
+  list: AnyListen.Music.MusicInfoOnline[]
+  total: number
+  limit: number
+  page: number
+}
+
+// 短时搜索缓存 + 同查询并发去重：降低源站压力、避免连续取链时同一搜索反复超时
+const SEARCH_CACHE_TTL = 3 * 60 * 1000
+const SEARCH_CACHE_MAX = 80
+const searchCache = new Map<string, { at: number; result: MusicSearchResult }>()
+const pendingSearches = new Map<string, Promise<MusicSearchResult>>()
+const cloneSearchResult = (result: MusicSearchResult): MusicSearchResult => ({
+  ...result,
+  list: result.list.map((item) => ({ ...item })),
+})
+
 export const musicSearch = async (
   extensionId: string,
   source: string,
@@ -11,12 +28,7 @@ export const musicSearch = async (
   artist: string,
   page: number,
   limit?: number
-): Promise<{
-  list: AnyListen.Music.MusicInfoOnline[]
-  total: number
-  limit: number
-  page: number
-}> => {
+): Promise<MusicSearchResult> => {
   // console.log(extensionId, source, artist, page, limit)
   if (!name.trim().length) {
     return {
@@ -26,24 +38,41 @@ export const musicSearch = async (
       page,
     }
   }
-  return services.extensionSerive
-    .resourceAction('musicSearch', {
-      extensionId,
-      source,
-      name,
-      artist,
-      limit,
-      page,
-    })
-    .then((result) => {
-      // console.log(result)
-      return {
-        list: result.list ?? [],
-        total: result.total,
-        limit: result.limit ?? 10,
-        page: result.page ?? 1,
-      }
-    })
+  const cacheKey = `${extensionId}|${source}|${name}|${artist}|${page}|${limit ?? ''}`
+  const cached = searchCache.get(cacheKey)
+  if (cached && Date.now() - cached.at < SEARCH_CACHE_TTL) return cloneSearchResult(cached.result)
+  let pending = pendingSearches.get(cacheKey)
+  if (!pending) {
+    pending = services.extensionSerive
+      .resourceAction('musicSearch', {
+        extensionId,
+        source,
+        name,
+        artist,
+        limit,
+        page,
+      })
+      .then((result): MusicSearchResult => {
+        // console.log(result)
+        const normalized: MusicSearchResult = {
+          list: result.list ?? [],
+          total: result.total,
+          limit: result.limit ?? 10,
+          page: result.page ?? 1,
+        }
+        searchCache.set(cacheKey, { at: Date.now(), result: normalized })
+        if (searchCache.size > SEARCH_CACHE_MAX) {
+          const oldestKey = searchCache.keys().next().value
+          if (oldestKey) searchCache.delete(oldestKey)
+        }
+        return normalized
+      })
+      .finally(() => {
+        pendingSearches.delete(cacheKey)
+      })
+    pendingSearches.set(cacheKey, pending)
+  }
+  return pending.then(cloneSearchResult)
 }
 
 type FindMusicType = Omit<AnyListen.Music.MusicInfoOnline, 'name'> & {

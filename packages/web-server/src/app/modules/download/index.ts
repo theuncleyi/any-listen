@@ -10,6 +10,7 @@ import {
   getFileType,
   VIRTUAL_PROTOCOL,
 } from '@any-listen/common/tools'
+import { getFriendlySourceError } from '@any-listen/common/sourceError'
 import { filterFileName } from '@any-listen/common/utils'
 import { createDownload, type DownloaderType } from '@any-listen/nodejs/download'
 
@@ -92,7 +93,9 @@ const resolveMusicUrl = async (musicInfo: AnyListen.Music.MusicInfoOnline, quali
       lastError = err
     }
   }
-  throw lastError instanceof Error ? lastError : new Error('Get music url failed')
+  const rawMessage = lastError instanceof Error ? lastError.message : 'Get music url failed'
+  console.warn('[download] resolve music url failed:', rawMessage)
+  throw new Error(getFriendlySourceError(rawMessage))
 }
 
 // 扩展通过 createProxyUrl 返回的虚拟代理路径（al-ps-host:...）需要换成服务端本机可访问的 HTTP 地址
@@ -265,14 +268,14 @@ const startDownloadTask = async (item: AnyListen.Download.ListItem, presetUrl?: 
     },
     onError(err) {
       item.status = 'error'
-      item.statusText = err.message
+      item.statusText = getFriendlySourceError(err.message)
       updateItem(item)
       sendAction({ action: 'error', data: item })
       tasks.delete(item.id)
     },
     onFail() {
       item.status = 'error'
-      item.statusText = 'request failed'
+      item.statusText = '下载请求失败，请稍后重试'
       updateItem(item)
       sendAction({ action: 'error', data: item })
       tasks.delete(item.id)
