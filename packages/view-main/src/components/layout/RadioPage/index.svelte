@@ -12,7 +12,12 @@
   import { clipboardWriteText } from '@/shared/ipc/app'
   import { buildUrl } from '@any-listen/web'
   import { appState } from '@/modules/app/store/state'
-  import { clearStyleDislikes, getWeeklyReport, type WeeklyReport } from '@/modules/radio/feedback'
+  import {
+    clearSingerCoPenalty,
+    clearStyleDislikes,
+    getWeeklyReport,
+    type WeeklyReport,
+  } from '@/modules/radio/feedback'
   import { extractAmbientColors } from '@/modules/radio/ambient'
   import { RADIO_SCENES, startSceneRadio } from '@/modules/radio/scenes'
   import { RADIO_STYLES, startStyleRadio } from '@/modules/radio/styles'
@@ -626,6 +631,7 @@
     clearTempMutedSingers()
     clearDislikeLog()
     clearStyleDislikes()
+    clearSingerCoPenalty()
     tasteTick++
     await clearSoftSignals()
     tasteTick++

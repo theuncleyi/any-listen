@@ -221,6 +221,32 @@ export const getSongFeedbackMultiplier = (song: { name?: string; singer?: string
   return Math.max(0.4, Math.min(1.35, 1 + adj))
 }
 
+// ---- 歌手负反馈连坐：不喜欢/快跳某歌手时，同文件夹/同专辑/合唱的相近歌手一起小幅降权 ----
+const CO_PENALTY_KEY = 'radioSingerCoPenalty'
+const coPenalty: Record<string, ScoreEntry> = loadJson<Record<string, ScoreEntry>>(CO_PENALTY_KEY, {})
+export const recordSingerCoPenalty = (singers: string[], delta = -0.5): void => {
+  if (!singers.length || !delta) return
+  for (const singer of singers) {
+    const key = normalizedSingerKey(singer)
+    if (key && key !== '::') bump(coPenalty, key, delta)
+  }
+  saveJson(CO_PENALTY_KEY, coPenalty)
+}
+export const clearSingerCoPenalty = (): void => {
+  for (const key of Object.keys(coPenalty)) {
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+    delete coPenalty[key]
+  }
+  saveJson(CO_PENALTY_KEY, coPenalty)
+}
+export const getSingerCoPenaltyMultiplier = (singer?: string): number => {
+  const key = normalizedSingerKey(singer)
+  if (!key) return 1
+  const score = decayedScore(coPenalty[key], Date.now())
+  if (score >= 0) return 1
+  return Math.max(0.55, 1 + score * 0.22)
+}
+
 // ---- 近期已听保护（24h 内不重复推荐） ----
 const recentPlayed: Record<string, number> = loadJson<Record<string, number>>(RECENT_KEY, {})
 const pruneRecent = () => {

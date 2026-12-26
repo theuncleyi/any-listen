@@ -36,6 +36,7 @@ import {
   getStyleBias,
   getHeartbeatAvoidMultiplier,
   getHeartbeatSingerMultiplier,
+  getSingerCoPenaltyMultiplier,
   getSingerFeedbackMultiplier,
   getSongFeedbackMultiplier,
   getSongStyle,
@@ -43,10 +44,12 @@ import {
   isRecentlyPlayed,
   bumpStyleFeedback,
   recordHeartbeatDislike,
+  recordSingerCoPenalty,
   setHeartbeatLearningContext,
   setSongStyle,
   syncFeedbackWithCloud,
 } from './feedback'
+import { getArtistThompsonFactor, getStyleThompsonFactor } from './bandit'
 import { loadCandidatePool, loadLocalCandidatePool, saveCandidatePool } from './candidatePool'
 import { mmrOrder } from './similarity'
 import { isCoverJunk, singerMatchesArtist } from './songFilter'
@@ -487,8 +490,11 @@ const buildWeights = (
     // 平台健康度加权：当前好用的平台（如取链稳定）的歌更靠前，坏源权重压低
     const platform = getSongPlatform(song)
     if (platform) score *= 0.3 + getPlatformHealth(platform)
-    // 听歌反馈闭环：听完/收藏加权，快跳/切歌降权（跨会话记忆，14 天半衰期）
-    score *= getSingerFeedbackMultiplier(song.singer) * getSongFeedbackMultiplier(song)
+    // 听歌反馈闭环：听完/收藏加权，快跳/切歌降权（跨会话记忆，14 天半衰期）；相近歌手负反馈连坐
+    score *=
+      getSingerFeedbackMultiplier(song.singer) *
+      getSongFeedbackMultiplier(song) *
+      getSingerCoPenaltyMultiplier(song.singer)
     // 主题电台的「不喜欢」学习：在某个曲风/场景/心情里点名不喜欢的歌手/风格/语种，同主题后续排歌降权
     const themeCtx = themeContextKey()
     if (themeCtx) {
@@ -891,10 +897,10 @@ const pickExploreArtistFrom = (artists: string[], affinity?: Map<string, number>
   const pool = fresh.length ? fresh : available
   if (!pool.length) return ''
   if (!affinity?.size) return pickRandom(pool, 1)[0] ?? ''
-  // 口味加权抽样：收藏/播放统计里常听的歌手更容易被选作搜索种子
+  // 口味加权抽样：收藏/播放统计里常听的歌手更容易被选作搜索种子；再乘以 Thompson 采样系数（完播多→更常被搜）
   let total = 0
   const weights = pool.map((artist) => {
-    const w = 0.4 + (affinity.get(artist) ?? 0)
+    const w = (0.4 + (affinity.get(artist) ?? 0)) * getArtistThompsonFactor(artist)
     total += w
     return w
   })
@@ -992,10 +998,11 @@ const pickStyleStreamPools = (count: number, tasteWeights?: Map<string, number>)
     const tasteBoost = hasTaste ? 0.55 + 1.5 * share : 1
     return {
       ...item,
-      weight: Math.max(
-        0.12,
-        item.weight * getStyleFeedbackMultiplier(item.key) * tasteBoost * getStyleBias(item.key) * getTimeBoost(item.key)
-      ),
+      weight:
+        Math.max(
+          0.12,
+          item.weight * getStyleFeedbackMultiplier(item.key) * tasteBoost * getStyleBias(item.key) * getTimeBoost(item.key)
+        ) * getStyleThompsonFactor(item.key),
     }
   })
   return pickWeightedStreams(weighted, count)
@@ -1190,6 +1197,88 @@ const buildThemeQueries = (data: RadioData): RadioQuery[] => {
   return preset ? buildPresetQueries(data, preset) : []
 }
 
+// 最近爱听锚点：从最近常听 / 高评分歌里抽一个锚点，扩展到「同歌手其他歌 → 同文件夹歌手 → 同风格池歌手」
+const buildRecentAnchorQuery = (data: RadioData, existing: RadioQuery[]): RadioQuery | null => {
+  try {
+    const used = new Set(existing.map((q) => q.text))
+    interface Anchor {
+      singer: string
+      style: string
+      folder: string
+    }
+    const anchors: Anchor[] = []
+    const toAnchor = (song: { name?: string; singer?: string }, id?: string): Anchor | null => {
+      if (!song.singer) return null
+      let folder = id ? (data.folderMap.get(id) ?? '') : ''
+      if (!folder) {
+        const key = `${normalizeTitle(song.name ?? '', song.singer)}::${normalizeSingerKey(song.singer ?? '')}`
+        for (const s of data.allSongs) {
+          const k = `${normalizeTitle(s.name ?? '', s.singer)}::${normalizeSingerKey(s.singer ?? '')}`
+          if (k === key) {
+            folder = data.folderMap.get(s.id) ?? ''
+            break
+          }
+        }
+      }
+      const style = inferStyleFromSinger(song.singer) || inferStyleFromFolder(folder)
+      return { singer: song.singer, style, folder }
+    }
+    // 最近常听（播放统计的近窗口热歌）
+    for (const item of data.recentSongs.slice(0, 8)) {
+      const anchor = toAnchor(item)
+      if (anchor) anchors.push(anchor)
+    }
+    // 本地曲库里评分 >= 4 的歌
+    const ratings = ratingState.ratings
+    for (const song of data.allSongs) {
+      if ((ratings[song.id] ?? 0) >= 4) {
+        const anchor = toAnchor(song, song.id)
+        if (anchor) anchors.push(anchor)
+      }
+    }
+    if (!anchors.length) return null
+    const anchor = pickRandom(anchors, 1)[0]!
+    const style = anchor.style || 'taste'
+    // 1) 锚点歌手的其他歌
+    const singerCandidates = splitSingers(anchor.singer).filter(
+      (s) => !used.has(s) && !recentQuerySingers.includes(s)
+    )
+    const anchorSinger = pickRandom(singerCandidates, 1)[0]
+    if (anchorSinger) {
+      console.log('[radio] anchor query', { type: 'singer', anchor: anchor.singer, query: anchorSinger })
+      return { text: anchorSinger, style }
+    }
+    // 2) 同文件夹里的其他歌手
+    if (anchor.folder) {
+      const peers: string[] = []
+      for (const s of data.allSongs) {
+        if (data.folderMap.get(s.id) !== anchor.folder) continue
+        for (const part of splitSingers(s.singer ?? '')) {
+          if (used.has(part) || recentQuerySingers.includes(part)) continue
+          if (!peers.includes(part)) peers.push(part)
+        }
+      }
+      const peer = pickRandom(peers, 1)[0]
+      if (peer) {
+        console.log('[radio] anchor query', { type: 'folder', anchor: anchor.singer, query: peer })
+        return { text: peer, style }
+      }
+    }
+    // 3) 同风格池歌手
+    const pool = STYLE_STREAM_POOLS.find((p) => p.key === anchor.style)
+    if (pool) {
+      const artist = pickExploreArtistFrom(pool.artists.filter((a) => !used.has(a)))
+      if (artist) {
+        console.log('[radio] anchor query', { type: 'style', anchor: anchor.singer, query: artist })
+        return { text: artist, style: anchor.style }
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
 const buildSearchQueries = async (
   data: RadioData,
   heartbeatClues: AnyListen.Music.MusicInfo[] | null
@@ -1338,15 +1427,24 @@ const buildSearchQueries = async (
     const artist = pickExploreArtistFrom(pool.artists, singerAffinity)
     if (artist) queries.push({ text: artist, style: pool.key })
   }
-  const otherArtist = pickExploreArtistFrom(OTHER_EXPLORE_ARTISTS)
-  if (otherArtist) queries.push({ text: otherArtist, style: 'other' })
-  // 偶尔（30%）把最后一路换成个人偏好（收藏歌手或本地曲风 tag），保留个性化
+  // 最近爱听锚点：从最近常听/高评分歌扩展 1 条查询，让电台跟着这两天的口味走
+  const anchorQuery = buildRecentAnchorQuery(data, queries)
+  let anchorIndex = -1
+  if (anchorQuery) {
+    anchorIndex = queries.length
+    queries.push(anchorQuery)
+  } else {
+    const otherArtist = pickExploreArtistFrom(OTHER_EXPLORE_ARTISTS)
+    if (otherArtist) queries.push({ text: otherArtist, style: 'other' })
+  }
+  // 偶尔（30%）把一路换成个人偏好（收藏歌手或本地曲风 tag），保留个性化（不覆盖锚点）
   if (queries.length && Math.random() < 0.3) {
-    const freshSingers = singers.filter((s) => !recentQuerySingers.includes(s.name))
+    const replaceIdx = queries.length - 1 === anchorIndex && queries.length > 1 ? queries.length - 2 : queries.length - 1
+    const freshSingers = singers.filter((s) => !recentQuerySingers.includes(s.name) && s.name !== queries[replaceIdx]?.text)
     const singerQuery = pickWeightedKeyword(freshSingers.length ? freshSingers : singers, 1)[0] ?? ''
     const freshTag = pickRandom(tags, 1)[0]?.name ?? ''
-    if (singerQuery) queries[queries.length - 1] = { text: singerQuery, style: 'taste' }
-    else if (freshTag) queries[queries.length - 1] = { text: freshTag, isTag: true, style: 'taste' }
+    if (singerQuery) queries[replaceIdx] = { text: singerQuery, style: 'taste' }
+    else if (freshTag) queries[replaceIdx] = { text: freshTag, isTag: true, style: 'taste' }
   }
   const result = uniqQueries(queries).slice(0, 4)
   for (const q of result) if (!q.isTag) rememberQuerySinger(q.text)
@@ -1736,6 +1834,77 @@ const trackerAllowsLoose = (tracker: QueueTracker, song: AnyListen.Music.MusicIn
     if (last != null && idx - last <= LOOSE_QUEUE_CAPS.maxGapSkipped) return false
   }
   return true
+}
+// ---- 队列节奏编排（个人电台）：按曲风/歌名估个粗略「能量分」，把一批队列排成
+// 高能开场 → 中段平缓 → 收尾上扬的曲线，同时不违反同歌手/同歌名队列规则 ----
+const ENERGY_BY_STYLE: Record<string, number> = {
+  edm: 0.95,
+  rap: 0.88,
+  rock: 0.82,
+  korean: 0.68,
+  'japan-kr': 0.65,
+  western: 0.62,
+  japanese: 0.62,
+  pop: 0.6,
+  rnb: 0.55,
+  other: 0.5,
+  country: 0.45,
+  cantonese: 0.45,
+  guofeng: 0.4,
+  folk: 0.35,
+}
+const ENERGY_HIGH_RXP = /dj|remix|舞曲|嗨|狂欢|派对|party|蹦迪|高燃|热血/i
+const ENERGY_LOW_RXP = /安静|抒情|伤感|泪|失眠|晚安|摇篮|慢歌|温柔|思念|失恋/i
+const estimateSongEnergy = (song: AnyListen.Music.MusicInfo): number => {
+  const style = getSongStyle(song) || inferStyleFromSinger(song.singer)
+  let energy = ENERGY_BY_STYLE[style] ?? 0.5
+  const text = `${song.name ?? ''} ${song.singer ?? ''}`
+  if (ENERGY_HIGH_RXP.test(text)) energy += 0.12
+  else if (ENERGY_LOW_RXP.test(text)) energy -= 0.12
+  return Math.max(0, Math.min(1, energy))
+}
+const energyArcTarget = (t: number): number => {
+  if (t < 0.22) return 0.82 - t * 0.7
+  if (t < 0.72) return 0.48
+  return 0.48 + ((t - 0.72) / 0.28) * 0.32
+}
+const arrangeEnergyArc = (songs: AnyListen.Music.MusicInfo[]): AnyListen.Music.MusicInfo[] => {
+  if (songs.length < 8) return songs
+  const remaining = [...songs]
+  const energies = new Map<AnyListen.Music.MusicInfo, number>(remaining.map((song) => [song, estimateSongEnergy(song)]))
+  const result: AnyListen.Music.MusicInfo[] = []
+  const tracker = createQueueTracker()
+  while (remaining.length) {
+    const target = energyArcTarget(result.length / Math.max(1, songs.length - 1))
+    let bestIdx = -1
+    let bestScore = Infinity
+    for (let i = 0; i < remaining.length; i++) {
+      const song = remaining[i]!
+      if (!trackerAllows(tracker, song, tracker.nextIdx)) continue
+      const score = Math.abs((energies.get(song) ?? 0.5) - target) + Math.random() * 0.06
+      if (score < bestScore) {
+        bestScore = score
+        bestIdx = i
+      }
+    }
+    if (bestIdx < 0) {
+      // 规则约束下没有可选：退而求其次，直接取最贴近目标能量的剩余歌
+      bestScore = Infinity
+      for (let i = 0; i < remaining.length; i++) {
+        const score = Math.abs((energies.get(remaining[i]!) ?? 0.5) - target)
+        if (score < bestScore) {
+          bestScore = score
+          bestIdx = i
+        }
+      }
+    }
+    const [song] = remaining.splice(bestIdx, 1)
+    if (!song) break
+    acceptIntoTracker(tracker, song, tracker.nextIdx)
+    tracker.nextIdx++
+    result.push(song)
+  }
+  return result
 }
 // 队列尾部追加串行化：回填 / 补给 / 探索是并发跑的，各自用旧快照算 tracker 会互相踩踏，
 // 导致同一个歌手的歌被多个批次同时追加到队尾；这里加锁并在锁内按最新队列重新过一遍规则
@@ -2295,9 +2464,18 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
     if (localPool.length >= 6) {
       const seen = new Set<string>()
       const poolSongs: AnyListen.Music.MusicInfo[] = []
+      const fastData = radioDataCache?.data ?? EMPTY_RADIO_DATA
+      const hasFastData = !!radioDataCache?.data
       for (const song of localPool) {
         const key = keyOf(song)
         if (seen.has(key)) continue
+        if (isSingerTempMuted(song.singer)) continue
+        if (hasFastData) {
+          // 候选池是之前预生成的，可能滞后：重新核对已收藏/已下载/本地曲库排除表
+          const title = normalizeTitle(song.name ?? '', song.singer)
+          if (fastData.localKeys.has(`${title}::${normalizeSingerKey(song.singer ?? '')}`)) continue
+          if (classifySong(title, song.singer ?? '', fastData.exclusions) !== 'none') continue
+        }
         seen.add(key)
         poolSongs.push(song)
         if (poolSongs.length >= 32) break
@@ -2319,7 +2497,6 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
             }),
           ])
         }
-        const fastData = radioDataCache?.data ?? EMPTY_RADIO_DATA
         const poolStreams = new Map<string, AnyListen.Music.MusicInfo[]>()
         for (const song of poolSongs) {
           const style = getSongStyle(song) || 'other'
@@ -2330,7 +2507,9 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
         const poolOrdered = Array.from(poolStreams.values())
           .map((list) => weightShuffleOrder(list, buildWeights(list, radioState.mode, fastData, reasons, [])))
           .filter((list) => list.length)
-        const diversifiedPool = mmrOrder(interleaveOrderedStreams(poolOrdered), { lambda: getAdaptiveMmrLambda() })
+        const diversifiedPool = arrangeEnergyArc(
+          mmrOrder(interleaveOrderedStreams(poolOrdered), { lambda: getAdaptiveMmrLambda() })
+        )
         // 预检顺序：已知可播（预检缓存 ok）优先，其次快的平台优先，慢平台靠后，保证首曲尽快拿到链接
         const isCachedOk = (song: AnyListen.Music.MusicInfo) => {
           const cached = preflightCache[song.id]
@@ -2486,7 +2665,9 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
     }
   }
   // 特征向量 MMR 多样性重排：避免同歌手 / 同流派 / 同名版本扎堆
-  const diversified = mmrOrder(combined, { lambda: getAdaptiveMmrLambda() })
+  const mmrOrdered = mmrOrder(combined, { lambda: getAdaptiveMmrLambda() })
+  // 个人电台：按能量曲线重新编排一批队列（高能开场 → 中段平缓 → 收尾上扬）
+  const diversified = !clues && !themeKind ? arrangeEnergyArc(mmrOrdered) : mmrOrdered
   // 已知可播（预检缓存 ok）的歌排前（稳定排序，组内顺序不变）：秒答复用，缩短凑够首批的等待
   const isPreflightOk = (song: AnyListen.Music.MusicInfo) => {
     const cached = preflightCache[song.id]
@@ -2542,7 +2723,7 @@ const appendRadioSongs = async (
   let added = 0
   await withRadioAppendLock(async () => {
     if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
-    const fresh = songs.filter((song) => !radioAppendPendingIds.has(song.id))
+    const fresh = songs.filter((song) => !radioAppendPendingIds.has(song.id) && !isSingerTempMuted(song.singer))
     if (!fresh.length) return
     const finalBatch = filterAppendable(fresh)
     if (!finalBatch.length) return
@@ -2734,6 +2915,7 @@ export const applySkipPrompt = async (): Promise<boolean> => {
   const singer = prompt.singer
   await addSoftSignal('singer', { singer })
   removeDiscoveredThemeArtist(singer)
+  void applySingerCoPenalty(singer, 0.7)
   const themeCtx = themeContextKey()
   if (themeCtx) recordHeartbeatDislike(themeCtx, { singer })
   const curIdx = playerState.playInfo.index
@@ -3060,6 +3242,56 @@ export const setRadioMode = async (mode: RadioMode) => {
   }
 }
 
+/** 歌手负反馈连坐：找出与目标歌手同文件夹/同专辑/合唱的相近歌手，一起小幅降权 */
+const applySingerCoPenalty = async (
+  singer: string,
+  weight = 1
+): Promise<{ singers: string[]; delta: number } | null> => {
+  try {
+    const data = await collectRadioDataCached()
+    const targetNorms = new Set(splitSingers(singer).map(normalizeTag).filter(Boolean))
+    if (!targetNorms.size) return null
+    const targets = new Map<string, number>()
+    const addTarget = (name: string, score: number) => {
+      const norm = normalizeTag(name)
+      if (!norm || targetNorms.has(norm)) return
+      targets.set(name, (targets.get(name) ?? 0) + score)
+    }
+    const folders = new Set<string>()
+    const albums = new Set<string>()
+    for (const song of data.allSongs) {
+      const parts = splitSingers(song.singer ?? '')
+      if (!parts.some((p) => targetNorms.has(normalizeTag(p)))) continue
+      const folder = data.folderMap.get(song.id)
+      if (folder) folders.add(folder)
+      const album = normalizeTag(song.meta?.albumName)
+      if (album) albums.add(album)
+      if (parts.length > 1) for (const part of parts) addTarget(part, 3)
+    }
+    for (const song of data.allSongs) {
+      const parts = splitSingers(song.singer ?? '')
+      if (!parts.length) continue
+      const folder = data.folderMap.get(song.id)
+      const album = normalizeTag(song.meta?.albumName)
+      const sameFolder = !!folder && folders.has(folder)
+      const sameAlbum = !!album && albums.has(album)
+      if (!sameFolder && !sameAlbum) continue
+      for (const part of parts) addTarget(part, sameFolder ? 1 : 0.5)
+    }
+    const picked = Array.from(targets.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([name]) => name)
+    if (!picked.length) return null
+    const delta = -0.5 * Math.min(1.5, Math.max(0.3, weight))
+    recordSingerCoPenalty(picked, delta)
+    console.log('[radio] singer co-penalty', { singer, related: picked })
+    return { singers: picked, delta }
+  } catch {
+    return null
+  }
+}
+
 export interface RadioDislikeOptions {
   /** 附带原因标签：太吵 / 太慢 / 听腻了 / 风格不对 */
   reason?: string
@@ -3146,7 +3378,12 @@ export const dislikeRadioMusic = async (
     const res = muteSingerTemp(singer, options.muteDays)
     mutedUntil = res.until
   }
-  if (reason === 'singer' || mutedUntil) removeDiscoveredThemeArtist(singer)
+  let coPenalty: RadioLastDislike['coPenalty']
+  if (reason === 'singer' || mutedUntil) {
+    removeDiscoveredThemeArtist(singer)
+    const co = await applySingerCoPenalty(singer, 1)
+    if (co) coPenalty = co
+  }
   // 主题电台专属学习：记住在这个曲风/场景/心情里被点名不喜欢的歌手/风格/语种，同主题后续排歌降权
   const themeCtx = themeContextKey()
   if (themeCtx) {
@@ -3175,6 +3412,7 @@ export const dislikeRadioMusic = async (
     ...(removedItems.length ? { removedItems } : {}),
     ...(mutedUntil ? { mutedUntil } : {}),
     ...(options.reason ? { reason: options.reason } : {}),
+    ...(coPenalty ? { coPenalty } : {}),
     listId: String(playerState.playInfo.listId ?? ''),
   }
   radioState.lastDislike = entry
@@ -3208,6 +3446,7 @@ export const undoDislike = async (): Promise<boolean> => {
   }
   if (entry.kind !== 'style' && entry.style && entry.styleDelta) bumpStyleFeedback(entry.style, -entry.styleDelta)
   if (entry.mutedUntil) unmuteSingers(splitSingers(entry.singer))
+  if (entry.coPenalty?.singers.length) recordSingerCoPenalty(entry.coPenalty.singers, -entry.coPenalty.delta)
   if (entry.removedItems?.length) {
     // 仍停留在同一个电台列表里才恢复待播（按原位置升序放回）
     const sameList = !entry.listId || String(playerState.playInfo.listId ?? '') === entry.listId

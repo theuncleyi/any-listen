@@ -3,13 +3,15 @@ import { playerState } from '@/modules/player/store/state'
 
 import {
   checkReplenishRadioQueue,
+  inferStyleFromSinger,
   onRadioFastSkip,
   prefetchUpcomingRadioAudio,
   resetRadioRuntimeHeartbeat,
   showRadioFeedbackHint,
   warmupRadio,
 } from './actions'
-import { recordRecentPlayed, recordSongOutcome } from './feedback'
+import { recordRadioBanditOutcome } from './bandit'
+import { getSongStyle, recordRecentPlayed, recordSongOutcome } from './feedback'
 import { recordRadioPlayed } from './timeline'
 import { initSessionSignals } from './sessionSignals'
 import { radioState } from './state.svelte'
@@ -42,9 +44,10 @@ export const initRadio = () => {
   let lastTrack: AnyListen.Music.MusicInfo | null = null
   let lastProgress = 0
   let lastMaxTime = 0
-  playerEvent.on('setProgress', (time: number, maxTime?: number) => {
-    lastProgress = time
-    if (maxTime != null) lastMaxTime = maxTime
+  // 正常播放的进度走 progressChanged（setProgress 只在切歌/seek 时发），用前者才能拿到真实播放时长
+  playerEvent.on('progressChanged', (progress) => {
+    lastProgress = progress.nowPlayTime
+    if (progress.maxPlayTime > 0) lastMaxTime = progress.maxPlayTime
   })
   // 用户切到别的列表/歌曲播放后，退出电台状态；电台内切歌时检查队列剩余并触发补给
   playerEvent.on('musicChanged', () => {
@@ -58,6 +61,9 @@ export const initRadio = () => {
       String(playerState.playInfo.listId ?? '').startsWith('radio_') &&
       (outcome === 'skip' || outcome === 'finished')
     ) {
+      // 老虎机学习：完播=赢、快跳=输，更新风格（按时段）/ 歌手后验
+      const playedStyle = getSongStyle(lastTrack) || inferStyleFromSinger(lastTrack.singer)
+      recordRadioBanditOutcome(lastTrack, playedStyle, outcome)
       if (outcome === 'skip') {
         showRadioFeedbackHint(`已记下：跳过「${(lastTrack.name ?? '').slice(0, 12)}」，同类会变少`)
         onRadioFastSkip(lastTrack)

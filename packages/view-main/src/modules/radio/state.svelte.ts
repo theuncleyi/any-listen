@@ -28,6 +28,8 @@ export interface RadioLastDislike {
   mutedUntil?: number
   /** 附带原因标签（太吵 / 太慢 / 听腻了 / 风格不对） */
   reason?: string
+  /** 歌手连坐：本次一并降权的相近歌手及变化量（撤销时反向恢复） */
+  coPenalty?: { singers: string[]; delta: number }
   /** 操作时的播放列表 id（撤销恢复队列前校验，避免误写别的列表） */
   listId?: string
 }
