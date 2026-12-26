@@ -73,8 +73,8 @@ async function main() {
     await page.waitForTimeout(700)
     await page.addStyleTag({ content: '.download-toasts{display:none !important}' })
   }
-  const waitIdle = async () => {
-    await page.waitForFunction(() => !document.querySelector('.building-box'), undefined, { timeout: 150000 })
+  const waitIdle = async (timeout = 150000) => {
+    await page.waitForFunction(() => !document.querySelector('.building-box'), undefined, { timeout })
     await page.waitForFunction(() => (document.querySelector('.info .name')?.textContent?.trim() ?? '').length > 0, undefined, {
       timeout: 60000,
     })
@@ -182,6 +182,17 @@ async function main() {
     })
     const hasBandit = !!bandit && (Object.keys(bandit.artists ?? {}).length > 0 || Object.keys(bandit.styles ?? {}).length > 0)
     assert(hasBandit, '快跳后 Thompson 采样数据已记录')
+
+    // 2.5 心动模式：以当前歌为线索走心动查询分支，再退出回个人电台
+    await page.locator('.heartbeat-chip', { hasText: '心动模式' }).first().click()
+    await page.waitForSelector('.radio-page.heartbeat-page', { timeout: 10000 })
+    assert(await page.locator('.heartbeat-clue-pill').count() > 0, '心动模式进入并显示线索胶囊')
+    assert(await waitLog('[radio] heartbeat brain', 60000), '心动模式查询构建正常')
+    await waitIdle(240000)
+    await page.click('.hb-mini')
+    await page.waitForFunction(() => !document.querySelector('.radio-page.heartbeat-page'), undefined, { timeout: 10000 })
+    await waitIdle(240000)
+    assert(true, '退出心动模式回到个人电台')
 
     // 3. 主题选择面板（曲风 12 项）+ 进入古风
     const triggers = await page.locator('.theme-row .theme-trigger').count()

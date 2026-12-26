@@ -15,6 +15,8 @@ export const radioRuntime = {
   // 曲风/场景/心情电台的主题限定（与心动模式互斥）：非 null 时整批队列都限定在该主题
   themeKind: null as RadioThemeKind | null,
   themeKey: null as string | null,
+  // 最近搜过的歌手：每轮生成轮换查询歌手，避免每次都搜同一歌手导致整页都是同一人的歌
+  recentQuerySingers: [] as string[],
 }
 
 export const themeIdOf = (kind: RadioThemeKind, key: string) => `${kind}:${key}`
@@ -37,4 +39,13 @@ export const syncHeartbeatState = () => {
   const active = getActiveHeartbeatClues()
   radioState.heartbeatSong = radioRuntime.heartbeatMode ? radioRuntime.heartbeatSongClue : null
   radioState.heartbeatClues = active
+}
+
+export const rememberQuerySinger = (name?: string) => {
+  if (!name) return
+  const list = radioRuntime.recentQuerySingers
+  const idx = list.indexOf(name)
+  if (idx >= 0) list.splice(idx, 1)
+  list.push(name)
+  if (list.length > 4) list.shift()
 }
