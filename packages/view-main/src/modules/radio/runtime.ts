@@ -1,0 +1,40 @@
+// 电台运行态：心跳/主题/会话等模块级可变状态集中在这里，
+// 供 actions 及其拆分出的子模块共享（拆石 Phase 1 第一步）。
+import { radioState } from './state.svelte'
+import type { RadioThemeKind } from './themes'
+
+export type PlayMethod = AnyListen.AppSetting['player.togglePlayMethod']
+
+export const radioRuntime = {
+  prevPlayMethod: null as PlayMethod | null,
+  radioSessionId: 0,
+  heartbeatMode: false,
+  heartbeatSongClue: null as AnyListen.Music.MusicInfo | null,
+  // 心动多线索：主线索之外的附加线索（最多 4 条），线索可以是一组风格相近的歌
+  heartbeatExtraClues: [] as AnyListen.Music.MusicInfo[],
+  // 曲风/场景/心情电台的主题限定（与心动模式互斥）：非 null 时整批队列都限定在该主题
+  themeKind: null as RadioThemeKind | null,
+  themeKey: null as string | null,
+}
+
+export const themeIdOf = (kind: RadioThemeKind, key: string) => `${kind}:${key}`
+export const themeContextKey = () =>
+  radioRuntime.themeKind && radioRuntime.themeKey
+    ? `theme:${radioRuntime.themeKind}:${radioRuntime.themeKey}`
+    : ''
+
+export const getActiveHeartbeatClues = (): AnyListen.Music.MusicInfo[] => {
+  if (!radioRuntime.heartbeatMode || !radioRuntime.heartbeatSongClue) return []
+  const all = [radioRuntime.heartbeatSongClue, ...radioRuntime.heartbeatExtraClues]
+  const seen = new Set<string>()
+  return all.filter((clue) => {
+    if (!clue || seen.has(clue.id)) return false
+    seen.add(clue.id)
+    return true
+  })
+}
+export const syncHeartbeatState = () => {
+  const active = getActiveHeartbeatClues()
+  radioState.heartbeatSong = radioRuntime.heartbeatMode ? radioRuntime.heartbeatSongClue : null
+  radioState.heartbeatClues = active
+}
