@@ -2,23 +2,18 @@
   import Image from '@/components/base/Image.svelte'
   import SvgIcon from '@/components/base/SvgIcon.svelte'
   import MusicHeartBtn from '@/components/common/MusicHeartBtn.svelte'
+  import QueuePanel from './QueuePanel.svelte'
   import Menu, { type MenuList, type Position } from '@/components/base/Menu.svelte'
   import { showNotify } from '@/components/apis/notify'
-  import showDownloadFolderModal from '@/components/apis/downloadFolderModal'
-  import showBatchDownloadModal from '@/components/apis/batchDownloadModal'
   import showDiagnosticsModal from '@/components/apis/diagnosticsModal'
   import showTasteProfileModal from '@/components/apis/tasteProfileModal'
-  import { getSongsToFolderDefaults, learnFromDownloadList, rememberDownloadFolders } from '@/modules/downloadPrefs'
   import { lyricLines } from '@/modules/lyric/reactive.svelte'
   import { seekTo, skipNext, skipPrev, togglePlay } from '@/modules/player/actions'
   import { musicInfo, playInfo, playList, playMusicInfo, playing, progress } from '@/modules/player/reactive.svelte'
-  import { removePlayListMusic, updatePlayListMusicPos } from '@/modules/player/store/actions'
   import { clipboardWriteText } from '@/shared/ipc/app'
   import { buildUrl } from '@any-listen/web'
   import { appState } from '@/modules/app/store/state'
-  import { downloadMusic as ipcDownloadMusic, getDownloadFolders, getDownloadList } from '@/shared/ipc/download'
   import { getWeeklyReport, type WeeklyReport } from '@/modules/radio/feedback'
-  import { getRadioPlayedTimeline, type RadioTimelineEntry } from '@/modules/radio/timeline'
   import { extractAmbientColors } from '@/modules/radio/ambient'
   import { RADIO_SCENES, startSceneRadio } from '@/modules/radio/scenes'
   import { getExtensionConfigValues } from '@/shared/ipc/extension'
@@ -28,7 +23,6 @@
   import { playerState } from '@/modules/player/store/state'
   import {
     addHeartbeatCluesFromFavorites,
-    addUpcomingRadioSong,
     closeRadioPage,
     cycleHeartbeatClueWeight,
     dislikeRadioMusic,
@@ -36,9 +30,7 @@
     exitRadio,
     isHeartbeatAutoCluesEnabled,
     refreshRadioQueue,
-    requestMoreRadioSongs,
     removeHeartbeatClue,
-    searchRadioAddCandidates,
     setHeartbeatAutoCluesEnabled,
     setHeartbeatPrimaryClue,
     startHeartbeatRadio,
@@ -50,12 +42,6 @@
   let queueVisible = $state(false)
   let reportVisible = $state(false)
   let report = $state<WeeklyReport | null>(null)
-  let playedVisible = $state(false)
-  let playedTimeline = $state.raw<RadioTimelineEntry[]>([])
-  const togglePlayed = () => {
-    playedVisible = !playedVisible
-    if (playedVisible) playedTimeline = getRadioPlayedTimeline()
-  }
   const STYLE_LABELS: Record<string, string> = {
     pop: '华语流行',
     cantonese: '粤语',
@@ -79,21 +65,6 @@
     }
     return items
   })
-  const moveUpcoming = async (order: number, dir: 1 | -1) => {
-    const target = order + dir
-    if (target < 0 || target >= upcoming.length) return
-    const entry = upcoming[order]
-    const neighbor = upcoming[target]
-    if (!entry || !neighbor) return
-    await updatePlayListMusicPos({ musics: [entry.item.itemId], pos: neighbor.index })
-  }
-  const moveUpcomingToTop = async (order: number) => {
-    if (order <= 0) return
-    const entry = upcoming[order]
-    const first = upcoming[0]
-    if (!entry || !first) return
-    await updatePlayListMusicPos({ musics: [entry.item.itemId], pos: first.index })
-  }
   const openReport = () => {
     report = getWeeklyReport()
     reportVisible = true
@@ -131,125 +102,6 @@
     } catch {
       showNotify($t('radio__report_copy_failed'), 2)
     }
-  }
-  let addSearchVisible = $state(false)
-  let addQuery = $state('')
-  let addResults = $state<AnyListen.Music.MusicInfo[]>([])
-  let addSearching = $state(false)
-  let addPage = $state(1)
-  let addHasMore = $state(false)
-  let addLoadingMore = $state(false)
-  const runAddSearch = async (page: number, append: boolean) => {
-    const text = addQuery.trim()
-    if (!text) return
-    const results = await searchRadioAddCandidates(text, page)
-    addResults = append ? [...addResults, ...results.filter((item) => !addResults.some((old) => old.id === item.id))] : results
-    addPage = page
-    addHasMore = results.length >= 20
-  }
-  const searchAddSongs = async () => {
-    if (!addQuery.trim() || addSearching) return
-    addSearching = true
-    try {
-      await runAddSearch(1, false)
-    } catch {
-      addResults = []
-    } finally {
-      addSearching = false
-    }
-  }
-  const loadMoreAdd = async () => {
-    if (addLoadingMore || !addHasMore) return
-    addLoadingMore = true
-    try {
-      await runAddSearch(addPage + 1, true)
-    } catch {
-    } finally {
-      addLoadingMore = false
-    }
-  }
-  const addSongToQueue = async (song: AnyListen.Music.MusicInfo) => {
-    const ok = await addUpcomingRadioSong(song)
-    if (!ok) return
-    addResults = addResults.filter((item) => item.id !== song.id)
-    showNotify($t('radio__add_done'), 2)
-  }
-  let batchDownloading = $state(false)
-  const downloadUpcoming = async () => {
-    if (batchDownloading) return
-    const songs = upcoming.map((entry) => entry.item.musicInfo).filter((m) => !m.isLocal)
-    if (!songs.length) {
-      showNotify($t('radio__batch_download_empty'), 2)
-      return
-    }
-    let folderInfo: { savePath: string; folders: string[] }
-    try {
-      folderInfo = await getDownloadFolders()
-    } catch (err) {
-      showNotify($t('radio__batch_download_failed', { message: (err as Error).message }), 3)
-      return
-    }
-    const { savePath, folders } = folderInfo
-    try {
-      learnFromDownloadList(savePath, await getDownloadList())
-    } catch {}
-    const folderBySong = new Map<string, string>()
-    if (songs.length === 1) {
-      const folder = await showDownloadFolderModal(folders)
-      if (folder == null) return
-      folderBySong.set(songs[0].id, folder)
-      rememberDownloadFolders([{ musicInfo: songs[0], folder }])
-    } else {
-      let choices: Array<{ musicInfo: AnyListen.Music.MusicInfo; folder: string }> | null
-      try {
-        choices = await showBatchDownloadModal(songs, folders, getSongsToFolderDefaults(songs))
-      } catch (err) {
-        showNotify($t('radio__batch_download_failed', { message: (err as Error).message }), 3)
-        return
-      }
-      if (!choices?.length) return
-      rememberDownloadFolders(choices)
-      for (const choice of choices) folderBySong.set(choice.musicInfo.id, choice.folder)
-    }
-    batchDownloading = true
-    let ok = 0
-    let fail = 0
-    try {
-      for (const song of songs) {
-        try {
-          await ipcDownloadMusic(song as AnyListen.Music.MusicInfoOnline, 'flac', folderBySong.get(song.id) ?? '')
-          ok += 1
-        } catch {
-          fail += 1
-        }
-      }
-    } finally {
-      batchDownloading = false
-    }
-    showNotify($t('radio__batch_download_done', { ok, fail }), 3)
-  }
-  // ---- 待播拖拽 & 批量操作 ----
-  let dragOrder = $state<number | null>(null)
-  const moveUpcomingTo = async (fromOrder: number, toOrder: number) => {
-    if (fromOrder === toOrder) return
-    const entry = upcoming[fromOrder]
-    const target = upcoming[toOrder]
-    if (!entry || !target) return
-    await updatePlayListMusicPos({ musics: [entry.item.itemId], pos: target.index })
-  }
-  const handleQueueDrop = (toOrder: number, event: DragEvent) => {
-    event.preventDefault()
-    const from = dragOrder ?? Number(event.dataTransfer?.getData('text/plain'))
-    dragOrder = null
-    if (Number.isFinite(from) && from !== toOrder) void moveUpcomingTo(from, toOrder)
-  }
-  const clearUpcoming = async () => {
-    if (!upcoming.length) return
-    await removePlayListMusic(upcoming.map((entry) => entry.item.itemId))
-  }
-  const keepFirstUpcoming = async (keep = 5) => {
-    if (upcoming.length <= keep) return
-    await removePlayListMusic(upcoming.slice(keep).map((entry) => entry.item.itemId))
   }
   // ---- 心动线索管理 ----
   let cluePanelVisible = $state(false)
@@ -904,165 +756,7 @@
     </div>
     {/if}
     {#if queueVisible}
-      <div class="overlay-panel queue-panel">
-        <div class="panel-header">
-          <span>{$t('radio__upcoming_title')}（{upcoming.length}）</span>
-          <div class="panel-header-actions">
-            <button
-              type="button"
-              class="panel-action"
-              onclick={() => void requestMoreRadioSongs()}
-            >
-              多来几首
-            </button>
-            <button
-              type="button"
-              class="panel-action"
-              onclick={() => (addSearchVisible = !addSearchVisible)}
-            >
-              {$t('radio__add_song')}
-            </button>
-            <button
-              type="button"
-              class="panel-action"
-              disabled={batchDownloading}
-              onclick={() => void downloadUpcoming()}
-            >
-              {$t('radio__batch_download')}
-            </button>
-            <button type="button" class="panel-action" class:active={playedVisible} onclick={togglePlayed}>
-              已播
-            </button>
-            <button type="button" class="panel-close" onclick={() => (queueVisible = false)}>×</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          {#if playedVisible}
-            <div class="played-timeline">
-              <div class="played-title">最近播过（{playedTimeline.length}）</div>
-              {#if playedTimeline.length}
-                {#each playedTimeline as entry (entry.at + entry.musicInfo.id)}
-                  <div class="queue-row">
-                    <span class="queue-name"
-                      >{entry.musicInfo.name}<span class="queue-singer"> · {entry.musicInfo.singer}</span></span
-                    >
-                    <button type="button" class="panel-action" onclick={() => void addSongToQueue(entry.musicInfo)}>
-                      加回待播
-                    </button>
-                  </div>
-                {/each}
-              {:else}
-                <div class="played-empty">还没有电台播放记录</div>
-              {/if}
-            </div>
-          {/if}
-          {#if upcoming.length}
-            <div class="queue-batch-row">
-              <button type="button" class="panel-action" onclick={() => void keepFirstUpcoming(5)}>
-                {$t('radio__queue_keep5')}
-              </button>
-              <button type="button" class="panel-action" onclick={() => void clearUpcoming()}>
-                {$t('radio__queue_clear')}
-              </button>
-            </div>
-          {/if}
-          {#if addSearchVisible}
-            <div class="queue-add-row">
-              <input
-                class="queue-add-input"
-                type="search"
-                placeholder={$t('radio__add_placeholder')}
-                bind:value={addQuery}
-                onkeydown={(event) => {
-                  if (event.key === 'Enter') void searchAddSongs()
-                }}
-              />
-              <button
-                type="button"
-                class="panel-action"
-                disabled={addSearching || !addQuery.trim()}
-                onclick={() => void searchAddSongs()}
-              >
-                {$t('radio__add_search')}
-              </button>
-            </div>
-            {#if addResults.length}
-              <div class="queue-add-results">
-                {#each addResults as song (song.id)}
-                  <div class="queue-row">
-                    <span class="queue-name">{song.name}<span class="queue-singer"> · {song.singer}</span></span>
-                    <button type="button" class="panel-action" onclick={() => void addSongToQueue(song)}>
-                      {$t('radio__add')}
-                    </button>
-                  </div>
-                {/each}
-                {#if addHasMore}
-                  <div class="queue-add-more">
-                    <button type="button" class="panel-action" disabled={addLoadingMore} onclick={() => void loadMoreAdd()}>
-                      {$t('radio__add_more')}
-                    </button>
-                  </div>
-                {/if}
-              </div>
-            {/if}
-          {/if}
-          {#each upcoming as entry (entry.item.itemId)}
-            <div
-              class="queue-row"
-              draggable="true"
-              ondragstart={(event) => {
-                dragOrder = entry.order
-                event.dataTransfer?.setData('text/plain', String(entry.order))
-                if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-              }}
-              ondragover={(event) => event.preventDefault()}
-              ondrop={(event) => handleQueueDrop(entry.order, event)}
-              ondragend={() => (dragOrder = null)}
-            >
-              <span class="queue-name">{entry.item.musicInfo.name}<span class="queue-singer"> · {entry.item.musicInfo.singer}</span></span>
-              <span class="queue-actions">
-                <button
-                  type="button"
-                  class="queue-move queue-top"
-                  aria-label={$t('radio__move_top')}
-                  disabled={entry.order === 0}
-                  onclick={() => void moveUpcomingToTop(entry.order)}
-                >
-                  {$t('radio__move_top')}
-                </button>
-                <button
-                  type="button"
-                  class="queue-move"
-                  aria-label={$t('radio__move_up')}
-                  disabled={entry.order === 0}
-                  onclick={() => void moveUpcoming(entry.order, -1)}
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  class="queue-move"
-                  aria-label={$t('radio__move_down')}
-                  disabled={entry.order === upcoming.length - 1}
-                  onclick={() => void moveUpcoming(entry.order, 1)}
-                >
-                  ↓
-                </button>
-                <button
-                  type="button"
-                  class="queue-remove"
-                  aria-label={$t('radio__remove')}
-                  onclick={() => void removePlayListMusic([entry.item.itemId])}
-                >
-                  ×
-                </button>
-              </span>
-            </div>
-          {:else}
-            <p class="panel-empty">{$t('radio__upcoming_empty')}</p>
-          {/each}
-        </div>
-      </div>
+      <QueuePanel {upcoming} onclose={() => (queueVisible = false)} />
     {/if}
     {#if reportVisible && report}
       <div class="overlay-panel report-panel">

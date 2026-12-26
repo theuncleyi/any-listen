@@ -776,3 +776,9 @@ if (import.meta.env.VITE_IS_WEB) {
     ],
   })
 }
+
+// 设置页瘦身：触屏设备用不上键盘快捷键，隐藏「快捷键」分组
+if (import.meta.env.VITE_IS_WEB && typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches) {
+  const hotkeyIndex = settings.findIndex((section) => section.id === 'hotkey')
+  if (hotkeyIndex > -1) settings.splice(hotkeyIndex, 1)
+}
