@@ -1,4 +1,4 @@
-// 场景电台 / 心情电台的主题定义（纯数据，电台引擎与 UI 共用）
+// 曲风电台 / 场景电台 / 心情电台的主题定义（纯数据，电台引擎与 UI 共用）
 
 export const JA_ARTISTS = [
   '米津玄師',
@@ -166,7 +166,10 @@ const EDM_ARTISTS = [
   '徐梦圆',
 ]
 
-export interface RadioScene {
+export type RadioThemeKind = 'style' | 'scene' | 'mood'
+
+/** 曲风电台：整批歌曲限定在一个曲风 */
+export interface RadioStyleRadio {
   key: string
   label: string
   /** 引用 RADIO_STYLE_POOLS 的歌手池 key（缺省用同名池） */
@@ -177,32 +180,308 @@ export interface RadioScene {
   style?: string
 }
 
-export const RADIO_SCENES: RadioScene[] = [
-  // 最初的五个场景排在最前
+export const RADIO_STYLES: RadioStyleRadio[] = [
+  // 最初的五个曲风排在最前
   { key: 'guofeng', label: '古风', pool: 'guofeng' },
   { key: 'cantonese', label: '粤语', pool: 'cantonese' },
   { key: 'pop', label: '华语', pool: 'pop' },
   { key: 'western', label: '欧美', pool: 'western' },
   { key: 'rap', label: '说唱', pool: 'rap' },
   { key: 'country', label: '乡村', pool: 'country' },
-  { key: 'japanese', label: '日语', style: 'other', artists: JA_ARTISTS },
-  { key: 'korean', label: '韩语', style: 'other', artists: KO_ARTISTS },
+  { key: 'japan-kr', label: '日韩', style: 'other', artists: [...JA_ARTISTS, ...KO_ARTISTS] },
   { key: 'folk', label: '民谣', artists: FOLK_ARTISTS },
   { key: 'rock', label: '摇滚', artists: ROCK_ARTISTS },
   { key: 'rnb', label: 'R&B', artists: RNB_ARTISTS },
   { key: 'edm', label: '电音', artists: EDM_ARTISTS },
 ]
 
-export interface RadioMood {
+/** 场景电台 / 心情电台：歌手池 + 主题关键词 */
+export interface RadioPreset {
   key: string
   label: string
   /** 结果歌曲的风格标记 / 排序权重流 */
   style: string
-  /** 该心情的歌手池：搜到的这位歌手的歌整体情绪贴合 */
+  /** 该主题的歌手池：搜到的这位歌手的歌整体贴合 */
   artists: string[]
-  /** 心情主题关键词：额外搜 1 条发现池外同情绪的歌 */
+  /** 主题关键词：额外搜 1 条发现池外贴合主题的歌 */
   keywords: string[]
 }
+export type RadioScene = RadioPreset
+export type RadioMood = RadioPreset
+
+export const RADIO_SCENES: RadioScene[] = [
+  {
+    key: 'commute',
+    label: '通勤',
+    style: 'pop',
+    artists: [
+      '周杰伦',
+      '陈奕迅',
+      '孙燕姿',
+      '邓紫棋',
+      '五月天',
+      '王心凌',
+      '张韶涵',
+      '蔡依林',
+      '告五人',
+      '汪苏泷',
+      '许嵩',
+      '李荣浩',
+      '周深',
+      '林俊杰',
+      '王力宏',
+      '陶喆',
+      'Taylor Swift',
+      'Maroon 5',
+      'OneRepublic',
+      'Bruno Mars',
+      'Shawn Mendes',
+      'Dua Lipa',
+      'Avril Lavigne',
+      'Charlie Puth',
+    ],
+    keywords: ['在路上', '早安', '出发'],
+  },
+  {
+    key: 'drive',
+    label: '开车',
+    style: 'pop',
+    artists: [
+      '周杰伦',
+      '陈奕迅',
+      '五月天',
+      'Beyond',
+      '许巍',
+      '汪峰',
+      '朴树',
+      '伍佰',
+      '逃跑计划',
+      '新裤子',
+      '告五人',
+      '凤凰传奇',
+      '李荣浩',
+      '邓紫棋',
+      '蔡依林',
+      '孙燕姿',
+      '王力宏',
+      '陶喆',
+      '许嵩',
+      '汪苏泷',
+      'Maroon 5',
+      'OneRepublic',
+      'Coldplay',
+      'Imagine Dragons',
+      'The Chainsmokers',
+      'Avril Lavigne',
+      'Linkin Park',
+    ],
+    keywords: ['自驾', '公路', '兜风'],
+  },
+  {
+    key: 'workout',
+    label: '运动',
+    style: 'rap',
+    artists: [
+      'GAI周延',
+      '艾热',
+      'Jony J',
+      '乃万',
+      'VAVA',
+      '法老',
+      '满舒克',
+      '王以太',
+      '谢帝',
+      '新裤子',
+      '痛仰',
+      '刺猬',
+      '五月天',
+      '汪峰',
+      'Beyond',
+      'Imagine Dragons',
+      'Linkin Park',
+      'The Chainsmokers',
+      'Alan Walker',
+      'Avicii',
+      'Martin Garrix',
+      'David Guetta',
+      'Tiësto',
+      'Calvin Harris',
+      'Eminem',
+      'Fall Out Boy',
+    ],
+    keywords: ['跑步', '健身', '励志'],
+  },
+  {
+    key: 'cafe',
+    label: '咖啡厅',
+    style: 'pop',
+    artists: [
+      '王若琳',
+      '方大同',
+      '陶喆',
+      '郭顶',
+      '陈粒',
+      '房东的猫',
+      '陈绮贞',
+      '张悬',
+      '苏打绿',
+      '李健',
+      '朴树',
+      '好妹妹乐队',
+      '鹿先森乐队',
+      '毛不易',
+      '赵雷',
+      '周深',
+      '徐佳莹',
+      '田馥甄',
+      '林宥嘉',
+      'Norah Jones',
+      'Jack Johnson',
+      'Jason Mraz',
+      'Corinne Bailey Rae',
+      'Lauv',
+      'Sia',
+      'Bruno Mars',
+    ],
+    keywords: ['咖啡厅', '午后', '慵懒'],
+  },
+  {
+    key: 'bedtime',
+    label: '睡前',
+    style: 'pop',
+    artists: [
+      '陈奕迅',
+      '王菲',
+      '莫文蔚',
+      '李健',
+      '朴树',
+      '郭顶',
+      '陈粒',
+      '房东的猫',
+      '陈绮贞',
+      '张悬',
+      '苏打绿',
+      '林宥嘉',
+      '田馥甄',
+      '徐佳莹',
+      '王若琳',
+      '毛不易',
+      '周深',
+      '周杰伦',
+      '孙燕姿',
+      'Adele',
+      'Coldplay',
+      'Billie Eilish',
+      'Sam Smith',
+      'Lana Del Rey',
+      'Jack Johnson',
+      'Norah Jones',
+    ],
+    keywords: ['晚安', '睡前', '安静'],
+  },
+  {
+    key: 'party',
+    label: '聚会',
+    style: 'pop',
+    artists: [
+      '蔡依林',
+      '王心凌',
+      '张韶涵',
+      '邓紫棋',
+      '凤凰传奇',
+      '大张伟',
+      '五月天',
+      '告五人',
+      '新裤子',
+      '周杰伦',
+      '王力宏',
+      '陶喆',
+      '许嵩',
+      '汪苏泷',
+      'Taylor Swift',
+      'Katy Perry',
+      'Bruno Mars',
+      'Maroon 5',
+      'The Chainsmokers',
+      'Alan Walker',
+      'Avicii',
+      'Dua Lipa',
+      'Ariana Grande',
+      'Pitbull',
+      'Rihanna',
+      'Black Eyed Peas',
+    ],
+    keywords: ['派对', '聚会', '嗨歌'],
+  },
+  {
+    key: 'morning',
+    label: '清晨',
+    style: 'pop',
+    artists: [
+      '周杰伦',
+      '孙燕姿',
+      '梁静茹',
+      '王心凌',
+      '张韶涵',
+      '房东的猫',
+      '好妹妹乐队',
+      '陈粒',
+      '鹿先森乐队',
+      '郭顶',
+      '李健',
+      '朴树',
+      '赵雷',
+      '周深',
+      '徐佳莹',
+      '田馥甄',
+      '苏打绿',
+      '林宥嘉',
+      '五月天',
+      '告五人',
+      '毛不易',
+      '程璧',
+      'Taylor Swift',
+      'Jason Mraz',
+      'Jack Johnson',
+      'Norah Jones',
+    ],
+    keywords: ['清晨', '早安', '阳光'],
+  },
+  {
+    key: 'rainy',
+    label: '雨天',
+    style: 'pop',
+    artists: [
+      '周杰伦',
+      '陈奕迅',
+      '林宥嘉',
+      '薛之谦',
+      '毛不易',
+      '郭顶',
+      '陈粒',
+      '房东的猫',
+      '陈绮贞',
+      '张悬',
+      '苏打绿',
+      '李健',
+      '朴树',
+      '梁静茹',
+      '孙燕姿',
+      '田馥甄',
+      '徐佳莹',
+      '莫文蔚',
+      '王菲',
+      '李志',
+      '宋冬野',
+      '马頔',
+      'Adele',
+      'Sam Smith',
+      'Billie Eilish',
+      'Coldplay',
+    ],
+    keywords: ['雨天', '下雨', '窗外'],
+  },
+]
 
 export const RADIO_MOODS: RadioMood[] = [
   {
@@ -497,9 +776,13 @@ export const RADIO_MOODS: RadioMood[] = [
   },
 ]
 
+export const getStyleRadio = (key: string | null): RadioStyleRadio | null =>
+  key ? (RADIO_STYLES.find((item) => item.key === key) ?? null) : null
 export const getScene = (key: string | null): RadioScene | null =>
-  key ? (RADIO_SCENES.find((scene) => scene.key === key) ?? null) : null
+  key ? (RADIO_SCENES.find((item) => item.key === key) ?? null) : null
 export const getMood = (key: string | null): RadioMood | null =>
-  key ? (RADIO_MOODS.find((mood) => mood.key === key) ?? null) : null
+  key ? (RADIO_MOODS.find((item) => item.key === key) ?? null) : null
+
+export const getStyleLabel = (key: string | null): string => getStyleRadio(key)?.label ?? (key ?? '')
 export const getSceneLabel = (key: string | null): string => getScene(key)?.label ?? (key ?? '')
 export const getMoodLabel = (key: string | null): string => getMood(key)?.label ?? (key ?? '')

@@ -1,3 +1,5 @@
+import type { RadioThemeKind } from './themes'
+
 export type RadioMode = 'personal' | 'random'
 
 const MODE_STORAGE_KEY = 'radioMode'
@@ -54,10 +56,8 @@ export interface RadioStoreState {
   heartbeatClues: AnyListen.Music.MusicInfo[]
   /** 心动线索权重（默认 1；可调 2 / 0.5） */
   heartbeatClueWeights: Record<string, number>
-  /** 场景电台的曲风 key（如 guofeng / cantonese；null = 未开启场景模式） */
-  sceneStyle: string | null
-  /** 心情电台的心情 key（如 healing / sad；null = 未开启心情模式） */
-  moodKey: string | null
+  /** 当前电台主题（曲风 / 场景 / 心情）；null = 普通电台或心动模式 */
+  theme: { kind: RadioThemeKind; key: string } | null
   mode: RadioMode
   lastDislike: RadioLastDislike | null
   /** 每首歌的推荐理由（key = musicInfo.id） */
@@ -76,8 +76,7 @@ export const radioState = $state<RadioStoreState>({
   heartbeatSong: null,
   heartbeatClues: [],
   heartbeatClueWeights: {},
-  sceneStyle: null,
-  moodKey: null,
+  theme: null,
   mode: loadMode(),
   lastDislike: null,
   reasons: {},

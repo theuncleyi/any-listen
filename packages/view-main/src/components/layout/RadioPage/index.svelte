@@ -16,8 +16,9 @@
   import { getWeeklyReport, type WeeklyReport } from '@/modules/radio/feedback'
   import { extractAmbientColors } from '@/modules/radio/ambient'
   import { RADIO_SCENES, startSceneRadio } from '@/modules/radio/scenes'
+  import { RADIO_STYLES, startStyleRadio } from '@/modules/radio/styles'
   import { RADIO_MOODS, startMoodRadio } from '@/modules/radio/moods'
-  import { getMoodLabel, getSceneLabel } from '@/modules/radio/themes'
+  import { getMoodLabel, getSceneLabel, getStyleLabel, type RadioThemeKind } from '@/modules/radio/themes'
   import { getExtensionConfigValues } from '@/shared/ipc/extension'
   import { getSongPlatform, runSourceProbeNow } from '@/modules/radio/platformHealth'
   import { getCurrentTime, getDuration, getSrc } from '@/plugins/player'
@@ -29,9 +30,8 @@
     cycleHeartbeatClueWeight,
     dislikeRadioMusic,
     exitHeartbeatMode,
-    exitMoodRadio,
     exitRadio,
-    exitSceneRadio,
+    exitThemeRadio,
     isHeartbeatAutoCluesEnabled,
     refreshRadioQueue,
     removeHeartbeatClue,
@@ -46,9 +46,23 @@
   let queueVisible = $state(false)
   let reportVisible = $state(false)
   let report = $state<WeeklyReport | null>(null)
-  let themePicker = $state<'scene' | 'mood' | null>(null)
-  const sceneLabel = $derived(getSceneLabel(radioState.sceneStyle))
-  const moodLabel = $derived(getMoodLabel(radioState.moodKey))
+  let themePicker = $state<RadioThemeKind | null>(null)
+  const THEME_KINDS = ['style', 'scene', 'mood'] as const
+  const THEME_KIND_NAMES: Record<RadioThemeKind, string> = { style: '曲风电台', scene: '场景电台', mood: '心情电台' }
+  const THEME_SHORT_NAMES: Record<RadioThemeKind, string> = { style: '曲风', scene: '场景', mood: '心情' }
+  const THEME_PLACEHOLDERS: Record<RadioThemeKind, string> = { style: '选曲风', scene: '选场景', mood: '选心情' }
+  const THEME_DESCS: Record<RadioThemeKind, string> = {
+    style: '挑一个曲风，整批歌单都限定在这个风格里',
+    scene: '挑一个使用场景，整批歌单都贴着这个场合走',
+    mood: '挑一种心情，整批歌单都贴着这个情绪走',
+  }
+  const themeLabel = $derived.by(() => {
+    const theme = radioState.theme
+    if (!theme) return ''
+    if (theme.kind === 'style') return getStyleLabel(theme.key)
+    if (theme.kind === 'scene') return getSceneLabel(theme.key)
+    return getMoodLabel(theme.key)
+  })
   const STYLE_LABELS: Record<string, string> = {
     pop: '华语流行',
     cantonese: '粤语',
@@ -599,13 +613,9 @@
             >{$t('radio__heartbeat_anchor', { name: radioState.heartbeatSong.name })} · {radioState.heartbeatSong.singer}{#if radioState.heartbeatClues.length > 1} · {$t('radio__heartbeat_clue_count', { n: radioState.heartbeatClues.length })}{/if}</span
           >
         </div>
-      {:else if radioState.sceneStyle}
-        <div class="scene-pill">
-          <span class="scene-pill-text">场景电台 · {sceneLabel}</span>
-        </div>
-      {:else if radioState.moodKey}
-        <div class="scene-pill mood-pill">
-          <span class="scene-pill-text">心情电台 · {moodLabel}</span>
+      {:else if radioState.theme}
+        <div class="scene-pill" class:mood-pill={radioState.theme.kind === 'mood'}>
+          <span class="scene-pill-text">{THEME_KIND_NAMES[radioState.theme.kind]} · {themeLabel}</span>
         </div>
       {:else}
         <span></span>
@@ -669,23 +679,14 @@
             <p class="feedback-hint">{radioState.feedbackHint}</p>
           {/if}
           {#if !radioState.heartbeat}
-            {#if radioState.sceneStyle}
+            {#if radioState.theme}
               <button
                 type="button"
-                class="heartbeat-chip scene-exit-chip"
-                aria-label={`退出场景电台 ${sceneLabel}`}
-                onclick={() => void exitSceneRadio()}
+                class="heartbeat-chip theme-exit-chip"
+                aria-label={`退出${THEME_KIND_NAMES[radioState.theme.kind]} ${themeLabel}`}
+                onclick={() => void exitThemeRadio()}
               >
-                退出场景 · {sceneLabel}
-              </button>
-            {:else if radioState.moodKey}
-              <button
-                type="button"
-                class="heartbeat-chip mood-exit-chip"
-                aria-label={`退出心情电台 ${moodLabel}`}
-                onclick={() => void exitMoodRadio()}
-              >
-                退出心情 · {moodLabel}
+                退出{THEME_SHORT_NAMES[radioState.theme.kind]} · {themeLabel}
               </button>
             {:else}
               <button
@@ -781,28 +782,21 @@
           <button type="button" class="extra-link" onclick={() => void openSourcesPanel()}>{$t('radio__sources_status')}</button>
           </div>
           <div class="theme-row">
-            <button
-              type="button"
-              class="theme-trigger"
-              class:active={!!radioState.sceneStyle}
-              aria-label="选择场景电台"
-              onclick={() => (themePicker = 'scene')}
-            >
-              <span class="theme-trigger-label">场景</span>
-              <span class="theme-trigger-value">{radioState.sceneStyle ? sceneLabel : '选曲风'}</span>
-              <span class="theme-trigger-caret" aria-hidden="true">▾</span>
-            </button>
-            <button
-              type="button"
-              class="theme-trigger"
-              class:active={!!radioState.moodKey}
-              aria-label="选择心情电台"
-              onclick={() => (themePicker = 'mood')}
-            >
-              <span class="theme-trigger-label">心情</span>
-              <span class="theme-trigger-value">{radioState.moodKey ? moodLabel : '选心情'}</span>
-              <span class="theme-trigger-caret" aria-hidden="true">▾</span>
-            </button>
+            {#each THEME_KINDS as kind (kind)}
+              <button
+                type="button"
+                class="theme-trigger"
+                class:active={radioState.theme?.kind === kind}
+                aria-label={`选择${THEME_KIND_NAMES[kind]}`}
+                onclick={() => (themePicker = kind)}
+              >
+                <span class="theme-trigger-label">{THEME_SHORT_NAMES[kind]}</span>
+                <span class="theme-trigger-value"
+                  >{radioState.theme?.kind === kind ? themeLabel : THEME_PLACEHOLDERS[kind]}</span
+                >
+                <span class="theme-trigger-caret" aria-hidden="true">▾</span>
+              </button>
+            {/each}
           </div>
         </div>
       </div>
@@ -814,67 +808,66 @@
     {#if themePicker}
       <div class="overlay-panel theme-panel">
         <div class="panel-header">
-          <span>{themePicker === 'scene' ? '场景电台' : '心情电台'}</span>
+          <span>{THEME_KIND_NAMES[themePicker]}</span>
           <div class="panel-header-actions">
-            {#if themePicker === 'scene' && radioState.sceneStyle}
+            {#if radioState.theme?.kind === themePicker}
               <button
                 type="button"
                 class="panel-action"
                 onclick={() => {
                   themePicker = null
-                  void exitSceneRadio()
+                  void exitThemeRadio()
                 }}
               >
-                退出场景
-              </button>
-            {:else if themePicker === 'mood' && radioState.moodKey}
-              <button
-                type="button"
-                class="panel-action"
-                onclick={() => {
-                  themePicker = null
-                  void exitMoodRadio()
-                }}
-              >
-                退出心情
+                退出{THEME_SHORT_NAMES[themePicker]}
               </button>
             {/if}
             <button type="button" class="panel-close" onclick={() => (themePicker = null)}>×</button>
           </div>
         </div>
         <div class="panel-body">
-          <p class="theme-desc">
-            {themePicker === 'scene'
-              ? '挑一个曲风，整批歌单都限定在这个风格里'
-              : '挑一种心情，整批歌单都贴着这个情绪走'}
-          </p>
+          <p class="theme-desc">{THEME_DESCS[themePicker]}</p>
           <div class="theme-grid">
-            {#if themePicker === 'scene'}
-              {#each RADIO_SCENES as scene (scene.key)}
+            {#if themePicker === 'style'}
+              {#each RADIO_STYLES as item (item.key)}
                 <button
                   type="button"
                   class="theme-option"
-                  class:active={radioState.sceneStyle === scene.key}
+                  class:active={radioState.theme?.kind === 'style' && radioState.theme?.key === item.key}
                   onclick={() => {
                     themePicker = null
-                    void startSceneRadio(scene.key)
+                    void startStyleRadio(item.key)
                   }}
                 >
-                  {scene.label}
+                  {item.label}
+                </button>
+              {/each}
+            {:else if themePicker === 'scene'}
+              {#each RADIO_SCENES as item (item.key)}
+                <button
+                  type="button"
+                  class="theme-option"
+                  class:active={radioState.theme?.kind === 'scene' && radioState.theme?.key === item.key}
+                  onclick={() => {
+                    themePicker = null
+                    void startSceneRadio(item.key)
+                  }}
+                >
+                  {item.label}
                 </button>
               {/each}
             {:else}
-              {#each RADIO_MOODS as mood (mood.key)}
+              {#each RADIO_MOODS as item (item.key)}
                 <button
                   type="button"
                   class="theme-option"
-                  class:active={radioState.moodKey === mood.key}
+                  class:active={radioState.theme?.kind === 'mood' && radioState.theme?.key === item.key}
                   onclick={() => {
                     themePicker = null
-                    void startMoodRadio(mood.key)
+                    void startMoodRadio(item.key)
                   }}
                 >
-                  {mood.label}
+                  {item.label}
                 </button>
               {/each}
             {/if}
@@ -3084,17 +3077,19 @@
   .theme-row {
     display: flex;
     flex: none;
-    gap: 8px;
+    gap: 6px;
     align-items: center;
     justify-content: center;
     margin-top: 8px;
   }
   .theme-trigger {
     display: inline-flex;
-    gap: 5px;
+    flex: 0 1 auto;
+    gap: 4px;
     align-items: center;
-    max-width: 46%;
-    padding: 5px 12px;
+    max-width: 32%;
+    min-width: 0;
+    padding: 5px 10px;
     font-size: 12px;
     color: var(--color-font-label);
     cursor: pointer;
