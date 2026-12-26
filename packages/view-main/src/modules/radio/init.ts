@@ -9,7 +9,8 @@ import {
   showRadioFeedbackHint,
   warmupRadio,
 } from './actions'
-import { recordRadioPlayed, recordRecentPlayed, recordSongOutcome } from './feedback'
+import { recordRecentPlayed, recordSongOutcome } from './feedback'
+import { recordRadioPlayed } from './timeline'
 import { initSessionSignals } from './sessionSignals'
 import { radioState } from './state.svelte'
 
