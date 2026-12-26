@@ -54,6 +54,7 @@ import { getExtensionConfigValues, updateExtensionSettings } from '@/shared/ipc/
 import { ensureRadioSourceProbe, getPlatformHealth, getSongPlatform, isPlatformAccepted, recordPlatformResult } from './platformHealth'
 import { getSessionMultiplier, ignoreNextFastSkip, resetSessionSignals } from './sessionSignals'
 import { addSoftSignal, getSoftWeightMultiplier, loadSoftSignals, removeSoftSignal } from './softReduce'
+import { JA_ARTISTS, KO_ARTISTS, RADIO_MOODS, RADIO_SCENES, type RadioMood } from './themes'
 import {
   radioState,
   saveRadioMode,
@@ -73,6 +74,8 @@ let heartbeatSongClue: AnyListen.Music.MusicInfo | null = null
 let heartbeatExtraClues: AnyListen.Music.MusicInfo[] = []
 // 场景电台：整个队列限定在某一个曲风池（与心动模式互斥）
 let sceneStyleKey: string | null = null
+// 心情电台：整个队列限定在某一个心情主题（与场景/心动模式互斥）
+let moodKey: string | null = null
 const getActiveHeartbeatClues = (): AnyListen.Music.MusicInfo[] => {
   if (!heartbeatMode || !heartbeatSongClue) return []
   const all = [heartbeatSongClue, ...heartbeatExtraClues]
@@ -98,10 +101,12 @@ export const resetRadioRuntimeHeartbeat = () => {
   heartbeatSongClue = null
   heartbeatExtraClues = []
   sceneStyleKey = null
+  moodKey = null
   setHeartbeatLearningContext('')
   radioState.heartbeatSong = null
   radioState.heartbeatClues = []
   radioState.sceneStyle = null
+  radioState.moodKey = null
 }
 let replenishing = false
 let radioBuildSeq = 0
@@ -754,8 +759,6 @@ const getSongLang = (song: { name?: string; singer?: string }, styleHint?: strin
   if (lang === 'unknown' && (styleHint === 'western' || styleHint === 'country' || singerStyle === 'western' || singerStyle === 'country')) return 'en'
   return lang
 }
-const JA_ARTISTS = ['米津玄師', 'YOASOBI', 'Ado', 'あいみょん', 'King Gnu', 'Official髭男dism', 'Aimer', 'LiSA', 'ヨルシカ', 'RADWIMPS', '宇多田ヒカル', '中島美嘉']
-const KO_ARTISTS = ['BIGBANG', 'BLACKPINK', 'IU', 'EXO', '防弹少年团']
 interface ClueProfile {
   song: AnyListen.Music.MusicInfo
   folder: string
@@ -1011,23 +1014,53 @@ const rememberQuerySinger = (name?: string) => {
   if (recentQuerySingers.length > 4) recentQuerySingers.shift()
 }
 
-// 场景电台查询：只从所选曲风的歌手池里抽搜索种子，整批结果都标记为该曲风
-const buildSceneQueries = (data: RadioData, styleKey: string): RadioQuery[] => {
-  const pool = STYLE_STREAM_POOLS.find((p) => p.key === styleKey)
-  if (!pool) return []
+// 场景电台查询：只从所选场景的歌手池里抽搜索种子，整批结果都标记为该场景曲风
+const buildSceneQueries = (data: RadioData, sceneKey: string): RadioQuery[] => {
+  const scene = RADIO_SCENES.find((item) => item.key === sceneKey)
+  const style = scene?.style ?? scene?.pool ?? sceneKey
+  const artists = scene?.artists?.length
+    ? scene.artists
+    : (STYLE_STREAM_POOLS.find((p) => p.key === (scene?.pool ?? sceneKey))?.artists ?? [])
+  if (!artists.length) return []
   const singerAffinity = buildSingerAffinity(data)
   const chosen = new Set<string>()
   const queries: RadioQuery[] = []
-  for (let i = 0; i < 4 && chosen.size < pool.artists.length; i++) {
+  for (let i = 0; i < 4 && chosen.size < artists.length; i++) {
     const artist = pickExploreArtistFrom(
-      pool.artists.filter((a) => !chosen.has(a)),
+      artists.filter((a) => !chosen.has(a)),
       singerAffinity
     )
     if (!artist) break
     chosen.add(artist)
-    queries.push({ text: artist, style: styleKey })
+    queries.push({ text: artist, style })
   }
   return uniqQueries(queries)
+}
+
+// 心情电台查询：1 条心情主题关键词 + 4 位该心情歌手池里的歌手（口味加权、自动轮换避开最近搜过的）
+const buildMoodQueries = (data: RadioData, mood: RadioMood): RadioQuery[] => {
+  const singerAffinity = buildSingerAffinity(data)
+  const queries: RadioQuery[] = []
+  const keyword = pickRandom(mood.keywords, 1)[0]
+  if (keyword) queries.push({ text: keyword, style: mood.style, isTag: true })
+  const chosen = new Set<string>()
+  for (let i = 0; i < 4 && chosen.size < mood.artists.length; i++) {
+    const artist = pickExploreArtistFrom(
+      mood.artists.filter((a) => !chosen.has(a)),
+      singerAffinity
+    )
+    if (!artist) break
+    chosen.add(artist)
+    queries.push({ text: artist, style: mood.style })
+  }
+  return uniqQueries(queries)
+}
+
+const buildThemeQueries = (data: RadioData): RadioQuery[] => {
+  if (sceneStyleKey) return buildSceneQueries(data, sceneStyleKey)
+  if (!moodKey) return []
+  const mood = RADIO_MOODS.find((item) => item.key === moodKey)
+  return mood ? buildMoodQueries(data, mood) : []
 }
 
 const buildSearchQueries = async (
@@ -1037,13 +1070,13 @@ const buildSearchQueries = async (
   const { singers, tags } = buildTasteKeywords(data)
   const clues = heartbeatClues && heartbeatClues.length ? heartbeatClues : null
   const heartbeatClue = clues?.[0] ?? null
-  if (!clues && sceneStyleKey) {
-    // 场景电台：所有查询都来自该曲风的歌手池，结果自然全部属于同一风格
-    const result = buildSceneQueries(data, sceneStyleKey)
-    for (const q of result) rememberQuerySinger(q.text)
-    console.log('[radio] scene brain', {
-      scene: sceneStyleKey,
-      queries: result.map((q) => q.text).join(' | '),
+  if (!clues && (sceneStyleKey || moodKey)) {
+    // 场景/心情电台：所有查询都限定在该主题的歌手池（心情另有 1 条主题关键词），结果自然全部属于同一主题
+    const result = buildThemeQueries(data)
+    for (const q of result) if (!q.isTag) rememberQuerySinger(q.text)
+    console.log(sceneStyleKey ? '[radio] scene brain' : '[radio] mood brain', {
+      ...(sceneStyleKey ? { scene: sceneStyleKey } : { mood: moodKey }),
+      queries: result.map((q) => `${q.text}${q.isTag ? '#tag' : ''}[${q.style}]`).join(' | '),
     })
     return result
   }
@@ -2065,7 +2098,7 @@ const warmPoolPreflight = async (songs: AnyListen.Music.MusicInfo[]): Promise<vo
 
 const refreshCandidatePoolInBackground = async (data: RadioData): Promise<void> => {
   try {
-    if (radioState.heartbeat || sceneStyleKey) return
+    if (radioState.heartbeat || sceneStyleKey || moodKey) return
     const queries = await buildSearchQueries(data, null)
     const queryResults = await searchOnlineSongs(queries)
     const streams = collectStreamPools(queryResults, data, null)
@@ -2112,9 +2145,9 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
       setTimeout(resolve, 250)
     }),
   ])
-  // 超快通道（非心动、非场景模式）：本地候选池足够 → 不等曲库/探源/搜索，直接用池子并发预检出一批可播的歌（秒开），
-  // 曲库数据、探源、反馈上云、搜索全部放后台补齐。场景电台必须限定曲风，不能复用混合风格的候选池
-  if (!clues && !sceneStyleKey) {
+  // 超快通道（非心动、非场景/心情模式）：本地候选池足够 → 不等曲库/探源/搜索，直接用池子并发预检出一批可播的歌（秒开），
+  // 曲库数据、探源、反馈上云、搜索全部放后台补齐。场景/心情电台必须限定主题，不能复用混合风格的候选池
+  if (!clues && !sceneStyleKey && !moodKey) {
     let localPool = loadLocalCandidatePool(32)
     if (localPool.length < 6) {
       // 本机候选池为空/过期时用云端共享候选池兜底（另一台设备预热过 / 本机刚启动还没预热完）
@@ -2233,11 +2266,11 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
     queryResults = await searchOnlineSongs(fallbackQueries)
     streams = collectStreamPools(queryResults, data, clues)
   }
-  // 场景电台：第一轮歌手没搜到可用歌 → 换同一曲风池里的另一批歌手再搜一次（不放宽到其他曲风）
-  if (!countStreams() && sceneStyleKey && !clues) {
-    const retryQueries = buildSceneQueries(data, sceneStyleKey)
+  // 场景/心情电台：第一轮歌手没搜到可用歌 → 换同一主题池里的另一批歌手再搜一次（不放宽到其他曲风）
+  if (!countStreams() && !clues && (sceneStyleKey || moodKey)) {
+    const retryQueries = buildThemeQueries(data)
     if (retryQueries.length) {
-      for (const q of retryQueries) rememberQuerySinger(q.text)
+      for (const q of retryQueries) if (!q.isTag) rememberQuerySinger(q.text)
       queryResults = await searchOnlineSongs(retryQueries)
       streams = collectStreamPools(queryResults, data, clues)
     }
@@ -2281,9 +2314,9 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
       })
     }
   }
-  // 候选预生成池（上次剩下的好候选 / 云端共享池）：非心动/场景模式优先复用，几乎瞬时出歌
+  // 候选预生成池（上次剩下的好候选 / 云端共享池）：非心动/场景/心情模式优先复用，几乎瞬时出歌
   let combined = interleaved
-  if (!clues && !sceneStyleKey && interleaved.length) {
+  if (!clues && !sceneStyleKey && !moodKey && interleaved.length) {
     const pooled = await loadCandidatePool(24).catch(() => [] as AnyListen.Music.MusicInfo[])
     if (pooled.length) {
       const seenKeys = new Set(interleaved.map(keyOf))
@@ -2342,7 +2375,7 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
     const pickedIds = new Set(batch.map((song) => song.id))
     remaining = preflightOrder.filter((song) => !pickedIds.has(song.id))
   }
-  if (remaining.length && !clues && !sceneStyleKey) saveCandidatePool(remaining)
+  if (remaining.length && !clues && !sceneStyleKey && !moodKey) saveCandidatePool(remaining)
   const usedKeys = new Set(
     batch.map((m) => `${normalizeTitle(m.name ?? '', m.singer)}::${normalizeSingerKey(m.singer ?? '')}`)
   )
@@ -2505,8 +2538,8 @@ const playRadioQueue = async (): Promise<boolean> => {
     void syncFeedbackWithCloud()
     void refreshRadioDataAfterPlayback()
   }, 3000)
-  // 心动模式/场景电台不允许通用探索池灌入（会带来与线索/场景语种曲风无关的歌）
-  if (!heartbeatMode && !sceneStyleKey) {
+  // 心动模式/场景/心情电台不允许通用探索池灌入（会带来与线索/主题无关的歌）
+  if (!heartbeatMode && !sceneStyleKey && !moodKey) {
     void appendExplorationSongs(listId, data, usedKeys, queue.length < 5 ? 0 : Math.max(2, Math.round(queue.length * 0.25)))
   }
   if (remaining?.length) {
@@ -2628,8 +2661,8 @@ const replenishRadioQueue = async (listId: string) => {
     await Promise.all([loadSoftSignals(true), collectRadioDataCached(), ensureRadioSourceProbe()])
     const data = await collectRadioDataCached()
     if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
-    // 缓冲优先：候选池里已预检可播的歌立即入队（秒补），不够再走搜索（场景电台不用混合风格池）
-    if (!heartbeatMode && !sceneStyleKey) {
+    // 缓冲优先：候选池里已预检可播的歌立即入队（秒补），不够再走搜索（场景/心情电台不用混合风格池）
+    if (!heartbeatMode && !sceneStyleKey && !moodKey) {
       const poolCandidates = await loadCandidatePool(48).catch(() => [] as AnyListen.Music.MusicInfo[])
       if (poolCandidates.length) {
         const now = Date.now()
@@ -2679,7 +2712,7 @@ const replenishRadioQueue = async (listId: string) => {
       }
       appended += await appendRadioSongs(listId, pre.accepted, batchReasons, 'replenish')
     }
-    if (appended > 0 && !heartbeatMode && !sceneStyleKey) {
+    if (appended > 0 && !heartbeatMode && !sceneStyleKey && !moodKey) {
       void appendExplorationSongs(listId, data, new Set<string>(), appended < 5 ? 0 : Math.max(2, Math.round(appended * 0.25)))
     }
   } catch (err) {
@@ -2699,6 +2732,8 @@ export const startRadio = async (
     heartbeatSongs?: AnyListen.Music.MusicInfo[]
     /** 场景电台曲风 key（与心动模式互斥） */
     scene?: string
+    /** 心情电台心情 key（与场景/心动模式互斥） */
+    mood?: string
   } = {}
 ) => {
   // 在用户点击的手势回调栈内同步激活 <audio> 元素（静音占位），解析完 URL 后即可自动播放，无需再点一次屏幕
@@ -2707,6 +2742,7 @@ export const startRadio = async (
     heartbeat: !!options.heartbeat,
     clue: options.heartbeatSong?.name,
     scene: options.scene,
+    mood: options.mood,
   })
   const prevState = {
     active: radioState.active,
@@ -2719,9 +2755,12 @@ export const startRadio = async (
     extraClues: heartbeatExtraClues,
     scene: sceneStyleKey,
     sceneState: radioState.sceneStyle,
+    mood: moodKey,
+    moodState: radioState.moodKey,
   }
   heartbeatMode = !!options.heartbeat
   sceneStyleKey = heartbeatMode ? null : (options.scene ?? null)
+  moodKey = heartbeatMode || options.scene ? null : (options.mood ?? null)
   const allClues = heartbeatMode ? [options.heartbeatSong, ...(options.heartbeatSongs ?? [])].filter((c): c is AnyListen.Music.MusicInfo => !!c) : []
   heartbeatSongClue = allClues[0] ?? null
   const seenClueIds = new Set<string>()
@@ -2738,6 +2777,7 @@ export const startRadio = async (
   radioState.open = true
   radioState.heartbeat = heartbeatMode
   radioState.sceneStyle = sceneStyleKey
+  radioState.moodKey = moodKey
   syncHeartbeatState()
   radioState.building = true
   radioState.lastDislike = null
@@ -2756,6 +2796,7 @@ export const startRadio = async (
     heartbeatSongClue = prevState.clue
     heartbeatExtraClues = prevState.extraClues
     sceneStyleKey = prevState.scene
+    moodKey = prevState.mood
     setHeartbeatLearningContext('')
     radioState.active = prevState.active
     radioState.open = prevState.open
@@ -2763,6 +2804,7 @@ export const startRadio = async (
     radioState.heartbeatSong = prevState.heartbeatSong
     radioState.heartbeatClues = prevState.heartbeatClues
     radioState.sceneStyle = prevState.sceneState
+    radioState.moodKey = prevState.moodState
   }
 }
 
@@ -2798,11 +2840,13 @@ export const exitRadio = () => {
   radioState.heartbeatSong = null
   radioState.heartbeatClues = []
   radioState.sceneStyle = null
+  radioState.moodKey = null
   radioState.lastDislike = null
   heartbeatMode = false
   heartbeatSongClue = null
   heartbeatExtraClues = []
   sceneStyleKey = null
+  moodKey = null
   setHeartbeatLearningContext('')
   if (prevPlayMethod != null) {
     const method = prevPlayMethod
@@ -2819,11 +2863,13 @@ export const setRadioMode = async (mode: RadioMode) => {
   heartbeatSongClue = null
   heartbeatExtraClues = []
   sceneStyleKey = null
+  moodKey = null
   setHeartbeatLearningContext('')
   radioState.heartbeat = false
   radioState.heartbeatSong = null
   radioState.heartbeatClues = []
   radioState.sceneStyle = null
+  radioState.moodKey = null
   radioState.lastDislike = null
   radioState.building = true
   try {
@@ -2908,6 +2954,21 @@ export const exitSceneRadio = async () => {
   if (!radioState.sceneStyle) return
   sceneStyleKey = null
   radioState.sceneStyle = null
+  radioState.lastDislike = null
+  if (!radioState.active) return
+  radioState.building = true
+  try {
+    await playRadioQueue()
+  } finally {
+    radioState.building = false
+  }
+}
+
+/** 退出心情电台，回到普通电台 */
+export const exitMoodRadio = async () => {
+  if (!radioState.moodKey) return
+  moodKey = null
+  radioState.moodKey = null
   radioState.lastDislike = null
   if (!radioState.active) return
   radioState.building = true

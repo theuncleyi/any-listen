@@ -15,7 +15,9 @@
   import { appState } from '@/modules/app/store/state'
   import { getWeeklyReport, type WeeklyReport } from '@/modules/radio/feedback'
   import { extractAmbientColors } from '@/modules/radio/ambient'
-  import { RADIO_SCENES, getSceneLabel, startSceneRadio } from '@/modules/radio/scenes'
+  import { RADIO_SCENES, startSceneRadio } from '@/modules/radio/scenes'
+  import { RADIO_MOODS, startMoodRadio } from '@/modules/radio/moods'
+  import { getMoodLabel, getSceneLabel } from '@/modules/radio/themes'
   import { getExtensionConfigValues } from '@/shared/ipc/extension'
   import { getSongPlatform, runSourceProbeNow } from '@/modules/radio/platformHealth'
   import { getCurrentTime, getDuration, getSrc } from '@/plugins/player'
@@ -27,6 +29,7 @@
     cycleHeartbeatClueWeight,
     dislikeRadioMusic,
     exitHeartbeatMode,
+    exitMoodRadio,
     exitRadio,
     exitSceneRadio,
     isHeartbeatAutoCluesEnabled,
@@ -43,7 +46,9 @@
   let queueVisible = $state(false)
   let reportVisible = $state(false)
   let report = $state<WeeklyReport | null>(null)
+  let themePicker = $state<'scene' | 'mood' | null>(null)
   const sceneLabel = $derived(getSceneLabel(radioState.sceneStyle))
+  const moodLabel = $derived(getMoodLabel(radioState.moodKey))
   const STYLE_LABELS: Record<string, string> = {
     pop: '华语流行',
     cantonese: '粤语',
@@ -598,6 +603,10 @@
         <div class="scene-pill">
           <span class="scene-pill-text">场景电台 · {sceneLabel}</span>
         </div>
+      {:else if radioState.moodKey}
+        <div class="scene-pill mood-pill">
+          <span class="scene-pill-text">心情电台 · {moodLabel}</span>
+        </div>
       {:else}
         <span></span>
       {/if}
@@ -668,6 +677,15 @@
                 onclick={() => void exitSceneRadio()}
               >
                 退出场景 · {sceneLabel}
+              </button>
+            {:else if radioState.moodKey}
+              <button
+                type="button"
+                class="heartbeat-chip mood-exit-chip"
+                aria-label={`退出心情电台 ${moodLabel}`}
+                onclick={() => void exitMoodRadio()}
+              >
+                退出心情 · {moodLabel}
               </button>
             {:else}
               <button
@@ -762,16 +780,29 @@
           <button type="button" class="extra-link" onclick={() => void openCachePanel()}>{$t('radio__offline_cache')}</button>
           <button type="button" class="extra-link" onclick={() => void openSourcesPanel()}>{$t('radio__sources_status')}</button>
           </div>
-          <div class="scene-row">
-            <span class="scene-label">场景电台</span>
-            {#each RADIO_SCENES as scene (scene.key)}
-              <button
-                type="button"
-                class="scene-chip"
-                class:active={radioState.sceneStyle === scene.key}
-                onclick={() => void startSceneRadio(scene.key)}>{scene.label}</button
-              >
-            {/each}
+          <div class="theme-row">
+            <button
+              type="button"
+              class="theme-trigger"
+              class:active={!!radioState.sceneStyle}
+              aria-label="选择场景电台"
+              onclick={() => (themePicker = 'scene')}
+            >
+              <span class="theme-trigger-label">场景</span>
+              <span class="theme-trigger-value">{radioState.sceneStyle ? sceneLabel : '选曲风'}</span>
+              <span class="theme-trigger-caret" aria-hidden="true">▾</span>
+            </button>
+            <button
+              type="button"
+              class="theme-trigger"
+              class:active={!!radioState.moodKey}
+              aria-label="选择心情电台"
+              onclick={() => (themePicker = 'mood')}
+            >
+              <span class="theme-trigger-label">心情</span>
+              <span class="theme-trigger-value">{radioState.moodKey ? moodLabel : '选心情'}</span>
+              <span class="theme-trigger-caret" aria-hidden="true">▾</span>
+            </button>
           </div>
         </div>
       </div>
@@ -779,6 +810,77 @@
     {/if}
     {#if queueVisible}
       <QueuePanel {upcoming} onclose={() => (queueVisible = false)} />
+    {/if}
+    {#if themePicker}
+      <div class="overlay-panel theme-panel">
+        <div class="panel-header">
+          <span>{themePicker === 'scene' ? '场景电台' : '心情电台'}</span>
+          <div class="panel-header-actions">
+            {#if themePicker === 'scene' && radioState.sceneStyle}
+              <button
+                type="button"
+                class="panel-action"
+                onclick={() => {
+                  themePicker = null
+                  void exitSceneRadio()
+                }}
+              >
+                退出场景
+              </button>
+            {:else if themePicker === 'mood' && radioState.moodKey}
+              <button
+                type="button"
+                class="panel-action"
+                onclick={() => {
+                  themePicker = null
+                  void exitMoodRadio()
+                }}
+              >
+                退出心情
+              </button>
+            {/if}
+            <button type="button" class="panel-close" onclick={() => (themePicker = null)}>×</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <p class="theme-desc">
+            {themePicker === 'scene'
+              ? '挑一个曲风，整批歌单都限定在这个风格里'
+              : '挑一种心情，整批歌单都贴着这个情绪走'}
+          </p>
+          <div class="theme-grid">
+            {#if themePicker === 'scene'}
+              {#each RADIO_SCENES as scene (scene.key)}
+                <button
+                  type="button"
+                  class="theme-option"
+                  class:active={radioState.sceneStyle === scene.key}
+                  onclick={() => {
+                    themePicker = null
+                    void startSceneRadio(scene.key)
+                  }}
+                >
+                  {scene.label}
+                </button>
+              {/each}
+            {:else}
+              {#each RADIO_MOODS as mood (mood.key)}
+                <button
+                  type="button"
+                  class="theme-option"
+                  class:active={radioState.moodKey === mood.key}
+                  onclick={() => {
+                    themePicker = null
+                    void startMoodRadio(mood.key)
+                  }}
+                >
+                  {mood.label}
+                </button>
+              {/each}
+            {/if}
+          </div>
+        </div>
+      </div>
     {/if}
     {#if reportVisible && report}
       <div class="overlay-panel report-panel">
@@ -2979,23 +3081,21 @@
     color: var(--color-primary);
   }
 
-  .scene-row {
+  .theme-row {
     display: flex;
     flex: none;
-    flex-flow: row wrap;
-    gap: 6px;
+    gap: 8px;
     align-items: center;
     justify-content: center;
     margin-top: 8px;
   }
-  .scene-label {
-    font-size: 11px;
-    color: var(--color-font-label);
-    opacity: 0.7;
-  }
-  .scene-chip {
-    padding: 3px 10px;
-    font-size: 11px;
+  .theme-trigger {
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    max-width: 46%;
+    padding: 5px 12px;
+    font-size: 12px;
     color: var(--color-font-label);
     cursor: pointer;
     background: var(--color-primary-background);
@@ -3011,6 +3111,53 @@
     }
     &.active {
       color: var(--color-primary);
+      border-color: var(--color-primary-alpha-500);
+    }
+  }
+  .theme-trigger-label {
+    flex: none;
+    font-weight: 600;
+  }
+  .theme-trigger-value {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .theme-trigger-caret {
+    flex: none;
+    font-size: 10px;
+    opacity: 0.7;
+  }
+  .theme-desc {
+    margin: 4px 0 12px;
+    font-size: 12px;
+    color: var(--color-font-label);
+  }
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .theme-option {
+    padding: 9px 4px;
+    font-size: 13px;
+    color: var(--color-font);
+    white-space: nowrap;
+    cursor: pointer;
+    background: var(--color-primary-background);
+    border: 1px solid transparent;
+    border-radius: 10px;
+    transition:
+      color 0.2s ease,
+      border-color 0.2s ease,
+      background-color 0.2s ease;
+
+    &:active {
+      border-color: var(--color-primary-alpha-500);
+    }
+    &.active {
+      color: var(--color-primary);
+      background: color-mix(in srgb, var(--color-primary) 12%, transparent);
       border-color: var(--color-primary);
     }
   }
