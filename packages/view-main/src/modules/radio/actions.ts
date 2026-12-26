@@ -12,7 +12,6 @@ import { showNotify } from '@/components/apis/notify'
 import { hasDislike } from '@/modules/dislikeList/store/actions'
 import { resourceList } from '@/modules/extension/reactive.svelte'
 import { getListMusics } from '@/modules/musicLibrary/actions'
-import { userListsAll } from '@/modules/musicLibrary/reactive.svelte'
 import { play, skipNext, stop } from '@/modules/player/actions'
 import { clearAudioPriming, primeAudioElement } from '@/plugins/player'
 import { addPlayListMusic, getListPlaySeq, playList, removePlayListMusic } from '@/modules/player/store/actions'
@@ -23,7 +22,6 @@ import { search } from '@/modules/resource/search/music/actions'
 import { updateSetting } from '@/modules/setting/store/action'
 import { settingState } from '@/modules/setting/store/state'
 import { i18n } from '@/plugins/i18n'
-import { getDownloadedSongs, getPlayStatistics } from '@/shared/ipc/list'
 
 import { buildUrl } from '@any-listen/web'
 
@@ -119,6 +117,7 @@ import {
   type QueueTracker,
 } from './queueRules'
 export { inferStyleFromSinger }
+import { classifySong, collectRadioDataCached, EMPTY_RADIO_DATA, getCachedRadioData, type RadioData } from './radioData'
 
 const heartbeatContextKey = (clues: AnyListen.Music.MusicInfo[]): string =>
   Array.from(new Set(clues.map((clue) => inferStyleFromSinger(clue.singer) || normalizeTag(clue.singer)).filter(Boolean)))
@@ -147,156 +146,6 @@ const recentQuerySingers: string[] = []
 
 const getPlayMethod = () => settingState.setting['player.togglePlayMethod']
 
-
-interface ExclusionEntry {
-  title: string
-  singer: string
-}
-
-interface RadioData {
-  /** 本地正常候选歌曲（已排除收藏/下载列表内同歌名同歌手的歌） */
-  songs: AnyListen.Music.MusicInfo[]
-  /** 与收藏/下载列表同歌名、但不同歌手演绎的版本（只在电台里很偶尔出现） */
-  rareSongs: AnyListen.Music.MusicInfo[]
-  /** 本地曲库全部歌曲（用于聚合偏好信号） */
-  allSongs: AnyListen.Music.MusicInfo[]
-  folderMap: Map<string, string>
-  titleCounts: Map<string, number>
-  loveSongs: AnyListen.Music.MusicInfo[]
-  statsSongs: AnyListen.IPCList.PlayStatisticsSong[]
-  statsSingers: AnyListen.IPCList.PlayStatisticsSinger[]
-  recentSongs: AnyListen.IPCList.PlayStatisticsSong[]
-  /** 禁止/偶尔出现的判定表（下载列表 + 收藏） */
-  exclusions: ExclusionEntry[]
-  /** 本地曲库已有歌曲的 key（标题+歌手），用于在线结果去重 */
-  localKeys: Set<string>
-}
-
-const classifySong = (title: string, singer: string, exclusions: ExclusionEntry[]): 'none' | 'rare' | 'ban' => {
-  let titleHit = false
-  for (const entry of exclusions) {
-    if (!isSameTitleNorm(title, entry.title)) continue
-    if (isSameSinger(singer, entry.singer)) return 'ban'
-    titleHit = true
-  }
-  return titleHit ? 'rare' : 'none'
-}
-
-const getFolderTag = (filePath: string | undefined, rootPath: string) => {
-  if (!filePath || !rootPath) return ''
-  const file = filePath.replace(/\\/g, '/')
-  const root = rootPath.replace(/\\/g, '/').replace(/\/+$/, '')
-  if (!file.startsWith(`${root}/`)) return ''
-  const parts = file
-    .slice(root.length + 1)
-    .split('/')
-    .filter(Boolean)
-  if (parts.length < 2) return ''
-  return normalizeTag(parts[0])
-}
-
-const collectRadioData = async (): Promise<RadioData> => {
-  const tStart = Date.now()
-  const allLists = get(userListsAll)
-  const roots = allLists.filter(
-    (l): l is AnyListen.List.LocalListInfo => l.type === 'local' && l.meta.folderTreeRoot === true
-  )
-  const lists = await Promise.all(
-    roots.map(async (root) => ({
-      root,
-      list: await getListMusics(root.id).catch(() => [] as AnyListen.Music.MusicInfo[]),
-    }))
-  )
-  const tLists = Date.now() - tStart
-  const seen = new Set<string>()
-  const allSongs: AnyListen.Music.MusicInfo[] = []
-  const folderMap = new Map<string, string>()
-  for (const { root, list } of lists) {
-    for (const m of list) {
-      if (seen.has(m.id)) continue
-      seen.add(m.id)
-      allSongs.push(m)
-      const tag = m.isLocal ? getFolderTag(m.meta.filePath, root.meta.path) : ''
-      if (tag) folderMap.set(m.id, tag)
-    }
-  }
-  const titleCounts = new Map<string, number>()
-  for (const song of allSongs) {
-    const key = normalizeTitle(song.name ?? '', song.singer)
-    titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1)
-  }
-
-  // 收藏（手机收藏）与下载列表（跨端共享）：同歌名同歌手的歌禁止进电台；同歌名不同歌手的版本归入偶尔出现的 rareSongs
-  const [downloaded, loveSongs, stats] = await Promise.all([
-    getDownloadedSongs().catch(() => [] as AnyListen.IPCList.DownloadedSong[]),
-    getListMusics(LIST_IDS.LOVE).catch(() => [] as AnyListen.Music.MusicInfo[]),
-    getPlayStatistics().catch(() => null),
-  ])
-  console.log('[radio] collect timings', { tLists, tAll: Date.now() - tStart, roots: roots.length })
-  const exclusions: ExclusionEntry[] = []
-  for (const item of downloaded) {
-    exclusions.push({ title: normalizeTitle(item.name ?? '', item.singer), singer: item.singer ?? '' })
-  }
-  for (const song of loveSongs) {
-    exclusions.push({ title: normalizeTitle(song.name ?? '', song.singer), singer: song.singer ?? '' })
-  }
-  const songs: AnyListen.Music.MusicInfo[] = []
-  const rareSongs: AnyListen.Music.MusicInfo[] = []
-  const localKeys = new Set<string>()
-  for (const song of allSongs) {
-    const title = normalizeTitle(song.name ?? '', song.singer)
-    localKeys.add(`${title}::${normalizeSingerKey(song.singer ?? '')}`)
-    const kind = classifySong(title, song.singer ?? '', exclusions)
-    if (kind === 'ban') continue
-    if (kind === 'rare') rareSongs.push(song)
-    else songs.push(song)
-  }
-  return {
-    songs,
-    rareSongs,
-    allSongs,
-    folderMap,
-    titleCounts,
-    loveSongs,
-    statsSongs: stats?.songs ?? [],
-    statsSingers: stats?.singers ?? [],
-    recentSongs: stats?.recentSongs ?? [],
-    exclusions,
-    localKeys,
-  }
-}
-
-// 偏好数据（曲库/收藏/播放统计）变化很慢：缓存 15 分钟 + App 启动预热，避免每次进电台都等 10 秒 IPC
-const RADIO_DATA_TTL = 15 * 60 * 1000
-const EMPTY_RADIO_DATA: RadioData = {
-  songs: [],
-  rareSongs: [],
-  allSongs: [],
-  folderMap: new Map(),
-  titleCounts: new Map(),
-  loveSongs: [],
-  statsSongs: [],
-  statsSingers: [],
-  recentSongs: [],
-  exclusions: [],
-  localKeys: new Set(),
-}
-let radioDataCache: { data: RadioData; time: number } | null = null
-let radioDataPromise: Promise<RadioData> | null = null
-const collectRadioDataCached = async (): Promise<RadioData> => {
-  if (radioDataCache && Date.now() - radioDataCache.time < RADIO_DATA_TTL) return radioDataCache.data
-  // 并发去重：预热和进电台同时触发只跑一次 IPC
-  if (radioDataPromise) return radioDataPromise
-  radioDataPromise = collectRadioData()
-    .then((data) => {
-      radioDataCache = { data, time: Date.now() }
-      return data
-    })
-    .finally(() => {
-      radioDataPromise = null
-    })
-  return radioDataPromise
-}
 
 const MIN_REASON_CONTRIB = 0.5
 
@@ -2168,8 +2017,9 @@ const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[] | nul
     if (localPool.length >= 6) {
       const seen = new Set<string>()
       const poolSongs: AnyListen.Music.MusicInfo[] = []
-      const fastData = radioDataCache?.data ?? EMPTY_RADIO_DATA
-      const hasFastData = !!radioDataCache?.data
+      const cachedData = getCachedRadioData()
+      const fastData = cachedData ?? EMPTY_RADIO_DATA
+      const hasFastData = !!cachedData
       for (const song of localPool) {
         const key = keyOf(song)
         if (seen.has(key)) continue
