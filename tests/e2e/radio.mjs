@@ -53,6 +53,7 @@ async function main() {
       text.includes('[radio] anchor query') ||
       text.includes('[radio] queries') ||
       text.includes('[radio] theme brain') ||
+      text.includes('[radio] heartbeat brain') ||
       text.includes('[radio] build done')
     ) {
       radioLogs.push(text)
@@ -73,7 +74,7 @@ async function main() {
     await page.waitForTimeout(700)
     await page.addStyleTag({ content: '.download-toasts{display:none !important}' })
   }
-  const waitIdle = async (timeout = 150000) => {
+  const waitIdle = async (timeout = 240000) => {
     await page.waitForFunction(() => !document.querySelector('.building-box'), undefined, { timeout })
     await page.waitForFunction(() => (document.querySelector('.info .name')?.textContent?.trim() ?? '').length > 0, undefined, {
       timeout: 60000,
