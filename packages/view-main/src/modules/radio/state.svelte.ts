@@ -12,7 +12,7 @@ const loadMode = (): RadioMode => {
   return 'personal'
 }
 
-export type RadioDislikeReason = 'song' | 'singer' | 'version' | 'style'
+export type RadioDislikeReason = 'song' | 'singer' | 'version' | 'style' | 'theme'
 
 export interface RadioLastDislike {
   kind: RadioDislikeReason
@@ -22,6 +22,11 @@ export interface RadioLastDislike {
   /** style 类型：被降权的曲风与本次权重变化（撤销时反向恢复） */
   style?: string
   styleDelta?: number
+  /** theme 类型：被退出的场景/心情主题（撤销时重新进入） */
+  theme?: { kind: RadioThemeKind; key: string }
+  themeLabel?: string
+  /** theme 类型：本次写入的主题上下文降权信息（撤销时回滚） */
+  themeAvoid?: { ctx: string; style: string; lang: string }
   /** 本次连带从待播移除的歌曲及原位置（撤销时按原位置放回） */
   removedItems?: Array<{ item: AnyListen.Player.PlayMusicInfo; index: number }>
   /** 临时封禁到期时间（撤销时解除） */

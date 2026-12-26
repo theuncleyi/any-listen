@@ -105,6 +105,63 @@ const migrateLegacyLocal = async () => {
   } catch {}
 }
 
+// ---- 软信号时效：90 天半衰期，慢慢回到「不降权」（避免一次手滑永久拉黑）----
+const SOFT_SIGNAL_HALF_LIFE = 90 * 24 * 60 * 60 * 1000
+const SIGNAL_TIME_KEY = 'radioSoftSignalTimes'
+type SignalTimeMap = Record<SoftSignalKind, Record<string, number>>
+let signalTimes: SignalTimeMap | null = null
+const loadSignalTimes = (): SignalTimeMap => {
+  if (signalTimes) return signalTimes
+  try {
+    const raw = JSON.parse(localStorage.getItem(SIGNAL_TIME_KEY) ?? '{}') as Partial<SignalTimeMap> | null
+    signalTimes = {
+      version: { ...(raw?.version ?? {}) },
+      singer: { ...(raw?.singer ?? {}) },
+      song: { ...(raw?.song ?? {}) },
+    }
+  } catch {
+    signalTimes = { version: {}, singer: {}, song: {} }
+  }
+  return signalTimes
+}
+const saveSignalTimes = () => {
+  try {
+    localStorage.setItem(SIGNAL_TIME_KEY, JSON.stringify(signalTimes ?? {}))
+  } catch {}
+}
+const touchSignalTimes = (kind: SoftSignalKind, keys: string[]) => {
+  const times = loadSignalTimes()
+  const now = Date.now()
+  let changed = false
+  for (const key of keys) {
+    if (!times[kind][key]) {
+      times[kind][key] = now
+      changed = true
+    }
+  }
+  if (changed) saveSignalTimes()
+}
+const dropSignalTimes = (kind: SoftSignalKind, keys: string[]) => {
+  const times = loadSignalTimes()
+  let changed = false
+  for (const key of keys) {
+    if (key in times[kind]) {
+      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+      delete times[kind][key]
+      changed = true
+    }
+  }
+  if (changed) saveSignalTimes()
+}
+const signalStrength = (kind: SoftSignalKind, key: string): number => {
+  const addedAt = loadSignalTimes()[kind][key] ?? Date.now()
+  return Math.pow(0.5, Math.max(0, Date.now() - addedAt) / SOFT_SIGNAL_HALF_LIFE)
+}
+const decayedSoft = (base: number, kind: SoftSignalKind, key: string): number => {
+  const strength = signalStrength(kind, key)
+  return 1 - (1 - base) * strength
+}
+
 const fetchSignals = async () => {
   try {
     const data = await getRadioSoftSignals()
@@ -117,6 +174,8 @@ const fetchSignals = async () => {
     sets ??= emptySets()
   }
   await migrateLegacyLocal()
+  // 从云端/其他端同步过来的 key 若本机没有时间戳，从此刻开始计时衰减
+  if (sets) for (const kind of KINDS) touchSignalTimes(kind, [...sets[kind]])
 }
 
 /** 从共享同步文件加载软信号（force 时重新拉取，拿到其他端的改动） */
@@ -163,6 +222,7 @@ export const addSoftSignal = async (
     }
   }
   if (added.length) {
+    touchSignalTimes(kind, added)
     try {
       await updateRadioSoftSignal({ op: 'add', kind, keys: added })
     } catch {}
@@ -178,6 +238,7 @@ export const removeSoftSignal = async (kind: SoftSignalKind, keys: string[]) => 
     if (target.delete(key)) removed.push(key)
   }
   if (removed.length) {
+    dropSignalTimes(kind, removed)
     try {
       await updateRadioSoftSignal({ op: 'remove', kind, keys: removed })
     } catch {}
@@ -192,12 +253,18 @@ export const getSoftWeightMultiplier = (musicInfo: {
   let multiplier = 1
   const singerParts = splitSingerNames(musicInfo.singer)
   if (singerParts.some((singer) => isSingerTempMuted(singer))) multiplier *= 0.001
-  else if (sets && singerParts.some((singer) => sets!.singer.has(singer))) {
-    multiplier *= SOFT_MULTIPLIER.singer
+  else if (sets) {
+    let bestStrength = 0
+    for (const singer of singerParts) {
+      if (sets.singer.has(singer)) bestStrength = Math.max(bestStrength, signalStrength('singer', singer))
+    }
+    if (bestStrength > 0) multiplier *= 1 - (1 - SOFT_MULTIPLIER.singer) * bestStrength
   }
   if (!sets) return multiplier
-  if (sets.version.has(getVersionKey(musicInfo))) multiplier *= SOFT_MULTIPLIER.version
-  if (sets.song.has(getSongKey(musicInfo))) multiplier *= SOFT_MULTIPLIER.song
+  const versionKey = getVersionKey(musicInfo)
+  if (sets.version.has(versionKey)) multiplier *= decayedSoft(SOFT_MULTIPLIER.version, 'version', versionKey)
+  const songKey = getSongKey(musicInfo)
+  if (sets.song.has(songKey)) multiplier *= decayedSoft(SOFT_MULTIPLIER.song, 'song', songKey)
   return multiplier
 }
 
@@ -218,6 +285,7 @@ export const clearSoftSignals = async () => {
     const keys = [...sets[kind]]
     if (!keys.length) continue
     sets[kind].clear()
+    dropSignalTimes(kind, keys)
     pending.push(
       updateRadioSoftSignal({ op: 'remove', kind, keys }).catch(() => {})
     )
@@ -307,6 +375,29 @@ export const getTempMutedSingers = (): Array<{ name: string; until: number }> =>
 export const clearTempMutedSingers = () => {
   tempMuteCache = {}
   saveTempMutes()
+}
+/** 临时封禁歌手：云端同步导出 / 合并（取更晚的到期时间） */
+export const getTempMuteCloudPayload = (): Record<string, { name: string; until: number }> => {
+  const store = loadTempMutes()
+  pruneTempMutes(store)
+  return { ...store }
+}
+export const mergeTempMutesFromCloud = (remote: unknown) => {
+  if (!remote || typeof remote !== 'object') return
+  const store = loadTempMutes()
+  pruneTempMutes(store)
+  let changed = false
+  for (const [key, raw] of Object.entries(remote as Record<string, unknown>)) {
+    const item = raw as { name?: unknown; until?: unknown } | null
+    if (!item || typeof item.name !== 'string' || typeof item.until !== 'number') continue
+    if (item.until <= Date.now()) continue
+    const local = store[key]
+    if (!local || (local.until ?? 0) < item.until) {
+      store[key] = { name: item.name, until: item.until }
+      changed = true
+    }
+  }
+  if (changed) saveTempMutes()
 }
 
 // ---- 电台「不喜欢」历史记录（口味管理面板展示）----

@@ -8,6 +8,7 @@ const MAX_COUNT = 30
 interface BanditArm {
   a: number
   b: number
+  t?: number
 }
 interface BanditStore {
   styles: Record<string, Record<string, BanditArm>>
@@ -71,6 +72,7 @@ const bumpArm = (arm: BanditArm | undefined, win: boolean): BanditArm => {
   const next = arm ?? { a: 1, b: 1 }
   if (win) next.a = Math.min(MAX_COUNT, next.a + 1)
   else next.b = Math.min(MAX_COUNT, next.b + 1)
+  next.t = Date.now()
   return next
 }
 
@@ -84,6 +86,7 @@ export const recordStyleBandit = (style: string | undefined, win: boolean) => {
   bucketMap[style] = bumpArm(bucketMap[style], win)
   save()
 }
+const ARTISTS_MAX = 400
 export const recordArtistBandit = (singer: string | undefined, win: boolean) => {
   const store = load()
   const parts = (singer ?? '')
@@ -92,6 +95,17 @@ export const recordArtistBandit = (singer: string | undefined, win: boolean) => 
     .filter(Boolean)
   if (!parts.length) return
   for (const part of parts) store.artists[part] = bumpArm(store.artists[part], win)
+  // 歌手表上限：超出时淘汰最久未更新的一半（localStorage 体积可控）
+  const keys = Object.keys(store.artists)
+  if (keys.length > ARTISTS_MAX) {
+    keys
+      .sort((a, b) => (store.artists[a]?.t ?? 0) - (store.artists[b]?.t ?? 0))
+      .slice(0, keys.length - Math.floor(ARTISTS_MAX / 2))
+      .forEach((key) => {
+        // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+        delete store.artists[key]
+      })
+  }
   save()
 }
 /** 电台歌曲播完/快跳时更新老虎机（非 finished/skip 不记） */

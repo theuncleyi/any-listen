@@ -413,8 +413,21 @@ export const clearDownload = () => {
 }
 
 export const deleteLocalFiles = async (paths: string[]): Promise<void> => {
+  const savePath = appState.appSetting['download.savePath']
+  if (!savePath) throw new Error('未设置下载目录')
+  const base = path.resolve(savePath)
+  const baseReal = await fs.realpath(base).catch(() => base)
   for (const filePath of paths) {
-    await deleteFile(filePath)
+    const resolved = path.resolve(filePath)
+    if (!(resolved === base || resolved.startsWith(base + path.sep))) {
+      throw new Error(`Not allow path: ${filePath}`)
+    }
+    // 防软链逃逸：父目录真实路径也必须在下载目录内
+    const parentReal = await fs.realpath(path.dirname(resolved)).catch(() => '')
+    if (!parentReal || !(parentReal === baseReal || parentReal.startsWith(baseReal + path.sep))) {
+      throw new Error(`Not allow path: ${filePath}`)
+    }
+    await deleteFile(resolved)
   }
 }
 

@@ -45,11 +45,13 @@ import {
   bumpStyleFeedback,
   recordHeartbeatDislike,
   recordSingerCoPenalty,
+  revertHeartbeatDislike,
   setHeartbeatLearningContext,
   setSongStyle,
   syncFeedbackWithCloud,
 } from './feedback'
-import { getArtistThompsonFactor, getStyleThompsonFactor } from './bandit'
+import { getArtistThompsonFactor, getStyleThompsonFactor, recordStyleBandit } from './bandit'
+import { loadThemeArtistStore, saveThemeArtistStore } from './themeArtists'
 import { loadCandidatePool, loadLocalCandidatePool, saveCandidatePool } from './candidatePool'
 import { mmrOrder } from './similarity'
 import { isCoverJunk, singerMatchesArtist } from './songFilter'
@@ -74,6 +76,9 @@ import {
   RADIO_MOODS,
   RADIO_SCENES,
   RADIO_STYLES,
+  getMoodLabel,
+  getSceneLabel,
+  getStyleLabel,
   type RadioPreset,
   type RadioThemeKind,
 } from './themes'
@@ -973,10 +978,28 @@ const pickWeightedStreams = <T extends { weight: number }>(items: T[], count: nu
   }
   return picked
 }
+// 会话内被「不想听这个曲风」点名的曲风：30 分钟内优先不再选进个人电台风格流
+const styleRejectUntil = new Map<string, number>()
+const STYLE_REJECT_TTL = 30 * 60 * 1000
+const markStyleRejected = (style: string) => {
+  if (style) styleRejectUntil.set(style, Date.now() + STYLE_REJECT_TTL)
+}
+const isStyleRecentlyRejected = (style: string): boolean => {
+  const until = styleRejectUntil.get(style)
+  if (!until) return false
+  if (until <= Date.now()) {
+    styleRejectUntil.delete(style)
+    return false
+  }
+  return true
+}
 // ε-greedy 风格流选择：ε 自适应（近期完播率高→更大胆探索，快跳多→收紧），其余按「基础权重 × 风格反馈系数 × 口味占比」加权抽样
 const pickStyleStreamPools = (count: number, tasteWeights?: Map<string, number>): typeof STYLE_STREAM_POOLS => {
+  // 被点「不想听」的曲风暂时不参与挑选（可用曲风不足时回退全部）
+  const available = STYLE_STREAM_POOLS.filter((item) => !isStyleRecentlyRejected(item.key))
+  const poolSource = available.length >= count ? available : STYLE_STREAM_POOLS
   if (Math.random() < getExplorationRate()) {
-    const pool = [...STYLE_STREAM_POOLS]
+    const pool = [...poolSource]
     const picked: typeof STYLE_STREAM_POOLS = []
     while (pool.length && picked.length < count) {
       picked.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0])
@@ -992,7 +1015,7 @@ const pickStyleStreamPools = (count: number, tasteWeights?: Map<string, number>)
     if (h >= 18 && h < 22) return key === 'rap' || key === 'pop' ? 1.15 : 1
     return 1
   }
-  const weighted = STYLE_STREAM_POOLS.map((item) => {
+  const weighted = poolSource.map((item) => {
     const share = tasteWeights?.get(item.key) ?? 0
     // 口味占比高的曲风明显加权；没有口味数据时退回纯基础权重
     const tasteBoost = hasTaste ? 0.55 + 1.5 * share : 1
@@ -1052,31 +1075,11 @@ const rememberQuerySinger = (name?: string) => {
 }
 
 // ---- 主题歌手自生长池：从关键词搜索结果里挖掘未收录的歌手，后续批次直接按歌手搜索（越用池子越大）----
-const THEME_ARTISTS_KEY = 'radioThemeDiscoveredArtists'
 const THEME_ARTISTS_MAX = 80
-interface ThemeArtistStore {
-  [themeId: string]: { artists: string[]; at: number }
-}
-let themeArtistsCache: ThemeArtistStore | null = null
-const loadThemeArtists = (): ThemeArtistStore => {
-  if (themeArtistsCache) return themeArtistsCache
-  try {
-    const raw = JSON.parse(localStorage.getItem(THEME_ARTISTS_KEY) ?? '{}') as unknown
-    themeArtistsCache = raw && typeof raw === 'object' ? (raw as ThemeArtistStore) : {}
-  } catch {
-    themeArtistsCache = {}
-  }
-  return themeArtistsCache
-}
-const saveThemeArtists = () => {
-  try {
-    localStorage.setItem(THEME_ARTISTS_KEY, JSON.stringify(themeArtistsCache ?? {}))
-  } catch {}
-}
 const themeIdOf = (kind: RadioThemeKind, key: string) => `${kind}:${key}`
 const themeContextKey = () => (themeKind && themeKey ? `theme:${themeKind}:${themeKey}` : '')
 const getDiscoveredThemeArtists = (themeId: string): string[] => {
-  const entry = loadThemeArtists()[themeId]
+  const entry = loadThemeArtistStore()[themeId]
   return Array.isArray(entry?.artists) ? entry.artists : []
 }
 const pickDiscoveredArtist = (themeId: string, excludeNorms: Set<string>): string => {
@@ -1085,21 +1088,26 @@ const pickDiscoveredArtist = (themeId: string, excludeNorms: Set<string>): strin
   )
   return pickRandom(pool, 1)[0] ?? ''
 }
-/** 把歌手从当前主题的自生长池里剔除（用户点「不喜欢这个歌手」时调用） */
+/** 把歌手从所有主题的自生长池里剔除（用户点「不喜欢这个歌手」/临时封禁时调用） */
 const removeDiscoveredThemeArtist = (singer: string | undefined) => {
-  if (!themeKind || !themeKey) return
-  const store = loadThemeArtists()
-  const entry = store[themeIdOf(themeKind, themeKey)]
-  if (!entry?.artists?.length) return
   const drop = new Set(splitSingers(singer ?? '').map((s) => normalizeTag(s)))
   if (!drop.size) return
-  const next = entry.artists.filter((name) => !drop.has(normalizeTag(name)))
-  if (next.length === entry.artists.length) return
-  entry.artists = next
-  saveThemeArtists()
+  const store = loadThemeArtistStore()
+  const now = Date.now()
+  let changed = false
+  for (const id of Object.keys(store)) {
+    const entry = store[id]
+    if (!entry?.artists?.length) continue
+    const next = entry.artists.filter((name) => !drop.has(normalizeTag(name)))
+    if (next.length === entry.artists.length) continue
+    entry.artists = next
+    entry.at = now
+    changed = true
+  }
+  if (changed) saveThemeArtistStore()
 }
 const mineThemeArtists = (themeId: string, songs: AnyListen.Music.MusicInfo[], keyword?: string) => {
-  const store = loadThemeArtists()
+  const store = loadThemeArtistStore()
   const entry = store[themeId] ?? { artists: [], at: 0 }
   const known = new Set(entry.artists.map((name) => normalizeTag(name)))
   const keywordNorm = keyword ? normalizeTag(keyword) : ''
@@ -1126,7 +1134,7 @@ const mineThemeArtists = (themeId: string, songs: AnyListen.Music.MusicInfo[], k
   if (entry.artists.length > THEME_ARTISTS_MAX) entry.artists.length = THEME_ARTISTS_MAX
   entry.at = Date.now()
   store[themeId] = entry
-  saveThemeArtists()
+  saveThemeArtistStore()
   console.log('[radio] theme artists discovered', { themeId, added, total: entry.artists.length })
 }
 
@@ -3344,6 +3352,43 @@ export const dislikeRadioMusic = async (
   const name = info.name ?? ''
   const singer = info.singer ?? ''
   const songStyle = getSongStyle(info) || inferStyleFromSinger(singer)
+  if (reason === 'theme') {
+    if (!themeKind || !themeKey || themeKind === 'style') {
+      showNotify('当前不在场景/心情主题电台里', 2)
+      return null
+    }
+    const themeSnapshot = { kind: themeKind, key: themeKey }
+    const themeLabel = themeSnapshot.kind === 'scene' ? getSceneLabel(themeSnapshot.key) : getMoodLabel(themeSnapshot.key)
+    const langKey = getSongLang(info, songStyle)
+    const ctx = themeContextKey()
+    // 只记该主题的上下文降权（不写全局曲风反馈，避免误伤个人电台的同名曲风流）
+    recordHeartbeatDislike(ctx, info, songStyle, langKey)
+    const entry: RadioLastDislike = {
+      kind: 'theme',
+      name,
+      singer,
+      keys: [],
+      theme: themeSnapshot,
+      themeLabel,
+      themeAvoid: { ctx, style: songStyle, lang: langKey },
+      ...(options.reason ? { reason: options.reason } : {}),
+      listId: String(playerState.playInfo.listId ?? ''),
+    }
+    // 退出该主题电台并回到个人电台（exitThemeRadio 会先清 lastDislike，这里随后覆盖回本次记录以便撤销）
+    const exitPromise = exitThemeRadio()
+    radioState.lastDislike = entry
+    appendDislikeLog({
+      at: Date.now(),
+      kind: 'theme',
+      ...(options.reason ? { reason: options.reason } : {}),
+      name,
+      singer,
+      ...(songStyle ? { style: songStyle } : {}),
+    })
+    void exitPromise
+    void syncFeedbackWithCloud(true)
+    return entry
+  }
   let keys: string[] = []
   let styleKey: string | undefined
   let styleDelta = 0
@@ -3362,6 +3407,10 @@ export const dislikeRadioMusic = async (
     styleKey = style
     styleDelta += -1.2
     bumpStyleFeedback(style, -1.2)
+    // 立刻生效：会话内 30 分钟不再抽这个曲风流 + 给老虎机记两次失败
+    markStyleRejected(style)
+    recordStyleBandit(style, false)
+    recordStyleBandit(style, false)
   } else {
     // 软信号（只影响之后电台生成时的权重，不写 dislike 规则），按 版本 < 歌手 < 歌曲 递增强度
     keys = await addSoftSignal(reason, info)
@@ -3433,14 +3482,25 @@ export const dislikeRadioMusic = async (
       void skipNext()
     }
   }, 120)
+  // 尽快把新写入的软信号 / 临时封禁 / 主题自生长池变更同步到云端，方便其他设备立即生效
+  void syncFeedbackWithCloud(true)
   return entry
 }
 
 export const undoDislike = async (): Promise<boolean> => {
   const entry = radioState.lastDislike
   if (!entry) return false
+  if (entry.kind === 'theme') {
+    if (entry.themeAvoid) {
+      revertHeartbeatDislike(entry.themeAvoid.ctx, { singer: entry.singer }, entry.themeAvoid.style, entry.themeAvoid.lang)
+    }
+    radioState.lastDislike = null
+    if (entry.theme) await startRadio({ theme: entry.theme })
+    return true
+  }
   if (entry.kind === 'style') {
     if (entry.style && entry.styleDelta) bumpStyleFeedback(entry.style, -entry.styleDelta)
+    if (entry.style) styleRejectUntil.delete(entry.style)
   } else {
     await removeSoftSignal(entry.kind, entry.keys)
   }

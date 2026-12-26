@@ -3,6 +3,8 @@
 // 近期已听保护：24 小时内电台不再推荐已经听过的歌
 
 import { getExtensionConfigValues, updateExtensionSettings } from '@/shared/ipc/extension'
+import { getTempMuteCloudPayload, mergeTempMutesFromCloud } from './softReduce'
+import { getThemeArtistCloudPayload, mergeThemeArtistsFromCloud } from './themeArtists'
 import { t2s } from './t2s'
 
 const FEEDBACK_KEY = 'radioListeningFeedback'
@@ -540,6 +542,35 @@ export const getHeartbeatAvoidMultiplier = (
   if (penalty <= 0) return 1
   return Math.max(0.08, 1 - Math.min(0.92, penalty * 0.75))
 }
+/** 撤销一次 recordHeartbeatDislike（dislike 撤销时回滚主题上下文降权） */
+export const revertHeartbeatDislike = (
+  ctx: string,
+  song: { singer?: string },
+  style?: string,
+  lang?: string
+): void => {
+  const bucket = heartbeatAvoid[ctx]
+  if (!bucket) return
+  const now = Date.now()
+  const decay = avoidDecay(bucket, now)
+  if (decay <= 0.001) return
+  const sub = (key: string | undefined, map: Record<string, number>) => {
+    if (!key || !(key in map)) return
+    map[key] = Math.max(0, (map[key] ?? 0) - 1)
+  }
+  // 先把旧值折算到「现在」，再扣 1，最后重置 bucket 时间基准
+  for (const map of [bucket.singers, bucket.styles, bucket.langs]) {
+    for (const key of Object.keys(map)) {
+      map[key] = Math.min(4, (map[key] ?? 0) * decay)
+    }
+  }
+  sub(normalizedSingerKey(song.singer), bucket.singers)
+  sub(style, bucket.styles)
+  if (lang && lang !== 'unknown') sub(lang, bucket.langs)
+  bucket.at = now
+  saveJson(HEARTBEAT_AVOID_KEY, heartbeatAvoid)
+  scheduleCloudPush()
+}
 
 // ---- 画像 + 反馈上云：借 loader 扩展配置当共享 KV，跨设备合并（按 updatedAt 取新） ----
 const CLOUD_CONFIG_KEY = 'radioFeedbackCloud'
@@ -555,6 +586,8 @@ interface CloudFeedbackPayload {
   recent?: Record<string, number>
   heartbeatLearn?: Record<string, HeartbeatLearnBucket>
   heartbeatAvoid?: Record<string, HeartbeatAvoidBucket>
+  tempMutes?: Record<string, { name: string; until: number }>
+  themeArtists?: Record<string, { artists: string[]; at: number }>
 }
 let cloudSyncPromise: Promise<void> | null = null
 let lastCloudSyncAt = 0
@@ -637,6 +670,8 @@ export const syncFeedbackWithCloud = async (force = false): Promise<void> => {
           pruneHeartbeatAvoid()
           saveJson(HEARTBEAT_AVOID_KEY, heartbeatAvoid)
         }
+        if (cloud.tempMutes) mergeTempMutesFromCloud(cloud.tempMutes)
+        if (cloud.themeArtists) mergeThemeArtistsFromCloud(cloud.themeArtists)
         persistFeedback()
         saveJson(STYLE_KEY, styleFeedback)
         saveJson(SONG_STYLE_KEY, songStyles)
@@ -652,6 +687,8 @@ export const syncFeedbackWithCloud = async (force = false): Promise<void> => {
         recent: trimRecent(recentPlayed),
         heartbeatLearn,
         heartbeatAvoid,
+        tempMutes: getTempMuteCloudPayload(),
+        themeArtists: getThemeArtistCloudPayload(),
       }
       await updateExtensionSettings('musicfree-source-loader', { [CLOUD_CONFIG_KEY]: payload })
       lastCloudSyncAt = Date.now()

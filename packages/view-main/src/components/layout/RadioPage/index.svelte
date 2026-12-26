@@ -333,6 +333,8 @@
         return `已记录：少推《${undoInfo.name}》这个版本${removedText}`
       case 'style':
         return `已记录：少听这类曲风${removedText}`
+      case 'theme':
+        return `已退出「${undoInfo.themeLabel ?? '主题'}」主题`
       default:
         return `已记录：少推《${undoInfo.name}》${removedText}`
     }
@@ -509,6 +511,8 @@
       .map((s) => s.trim())
       .filter(Boolean)[0] ?? ''
   )
+  // 场景/心情主题电台里，「不想听这个曲风」应理解为「少推这个主题」（退出主题、不误伤个人电台的同名曲风流）
+  const inPresetTheme = $derived(radioState.theme?.kind === 'scene' || radioState.theme?.kind === 'mood')
 
   let dislikeLongPressTimer: ReturnType<typeof setTimeout> | null = null
   let dislikeLongPressed = false
@@ -594,6 +598,7 @@
     singer: '不喜欢这个歌手',
     version: '不喜欢这个版本',
     style: '不喜欢这个曲风',
+    theme: '不想听这类主题',
   }
   const tasteData = $derived.by(() => {
     void tasteTick
@@ -1265,10 +1270,17 @@
               <span class="sheet-opt-title">只是不喜欢这个版本</span>
               <span class="sheet-opt-sub">同歌其他版本还可以</span>
             </button>
-            <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('style')}>
-              <span class="sheet-opt-title">不想听这个曲风</span>
-              <span class="sheet-opt-sub">之后少推同风格的歌</span>
-            </button>
+            {#if inPresetTheme}
+              <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('theme')}>
+                <span class="sheet-opt-title">不想听这类主题</span>
+                <span class="sheet-opt-sub">退出当前主题，回到个人电台</span>
+              </button>
+            {:else}
+              <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('style')}>
+                <span class="sheet-opt-title">不想听这个曲风</span>
+                <span class="sheet-opt-sub">之后少推同风格的歌</span>
+              </button>
+            {/if}
             <button type="button" class="sheet-opt" onclick={() => void handleSheetDislike('singer', { muteDays: 7 })}>
               <span class="sheet-opt-title">7 天内别放这个歌手</span>
               <span class="sheet-opt-sub">到期自动恢复</span>
