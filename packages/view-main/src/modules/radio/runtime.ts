@@ -1,5 +1,8 @@
 // 电台运行态：心跳/主题/会话等模块级可变状态集中在这里，
 // 供 actions 及其拆分出的子模块共享（拆石 Phase 1 第一步）。
+import { settingState } from '@/modules/setting/store/state'
+
+import { inferStyleFromSinger, normalizeTag } from './queueRules'
 import { radioState } from './state.svelte'
 import type { RadioThemeKind } from './themes'
 
@@ -17,7 +20,18 @@ export const radioRuntime = {
   themeKey: null as string | null,
   // 最近搜过的歌手：每轮生成轮换查询歌手，避免每次都搜同一歌手导致整页都是同一人的歌
   recentQuerySingers: [] as string[],
+  replenishing: false,
+  radioBuildSeq: 0,
 }
+
+export const sessionOnlineSingers = new Set<string>()
+
+export const getPlayMethod = () => settingState.setting['player.togglePlayMethod']
+
+export const heartbeatContextKey = (clues: AnyListen.Music.MusicInfo[]): string =>
+  Array.from(new Set(clues.map((clue) => inferStyleFromSinger(clue.singer) || normalizeTag(clue.singer)).filter(Boolean)))
+    .sort()
+    .join(',')
 
 export const themeIdOf = (kind: RadioThemeKind, key: string) => `${kind}:${key}`
 export const themeContextKey = () =>
