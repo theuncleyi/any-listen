@@ -202,7 +202,14 @@ async function main() {
     assert(upcoming > 0, `个人电台有待播可切歌（待播 ${upcoming} 首）`)
 
     // 2. Thompson 老虎机：播 2 秒后快跳，检查 radioBanditV1 落盘
-    await waitProgress()
+    let playedSec = await waitProgress()
+    if (playedSec < 2) {
+      // 首曲流加载慢没起播：切一首再等起播，避免拿无效样本误判
+      await page.locator('.dock .actions button.act-btn').last().click()
+      await sleep(1500)
+      await waitIdle()
+      playedSec = await waitProgress()
+    }
     const beforeSkip = await getSong()
     await page.locator('.dock .actions button.act-btn').last().click()
     for (let i = 0; i < 40; i++) {

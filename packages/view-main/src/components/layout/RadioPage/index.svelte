@@ -7,38 +7,31 @@
   import DislikeSheet from './DislikeSheet.svelte'
   import TastePanel from './TastePanel.svelte'
   import ThemePickerPanel from './ThemePickerPanel.svelte'
+  import ReportPanel from './ReportPanel.svelte'
+  import CluePanel from './CluePanel.svelte'
+  import CachePanel from './CachePanel.svelte'
+  import SourcesPanel from './SourcesPanel.svelte'
   import { showNotify } from '@/components/apis/notify'
-  import showDiagnosticsModal from '@/components/apis/diagnosticsModal'
-  import showTasteProfileModal from '@/components/apis/tasteProfileModal'
   import { lyricLines } from '@/modules/lyric/reactive.svelte'
   import { seekTo, skipNext, skipPrev, togglePlay } from '@/modules/player/actions'
   import { musicInfo, playInfo, playList, playMusicInfo, playing, progress } from '@/modules/player/reactive.svelte'
-  import { clipboardWriteText } from '@/shared/ipc/app'
   import { buildUrl } from '@any-listen/web'
   import { appState } from '@/modules/app/store/state'
-  import { getWeeklyReport, type WeeklyReport } from '@/modules/radio/feedback'
   import { extractAmbientColors } from '@/modules/radio/ambient'
   import { getMoodLabel, getSceneLabel, getStyleLabel, type RadioThemeKind } from '@/modules/radio/themes'
-  import { getExtensionConfigValues } from '@/shared/ipc/extension'
-  import { getSongPlatform, runSourceProbeNow } from '@/modules/radio/platformHealth'
+  import { getSongPlatform } from '@/modules/radio/platformHealth'
   import { getCurrentTime, getDuration, getSrc } from '@/plugins/player'
-  import { clearOfflineTracks, hasOfflineTrack, listOfflineTracks } from '@/modules/offlineCache/audioCache'
+  import { hasOfflineTrack } from '@/modules/offlineCache/audioCache'
   import { playerState } from '@/modules/player/store/state'
   import {
-    addHeartbeatCluesFromFavorites,
     applySkipPrompt,
     closeRadioPage,
-    cycleHeartbeatClueWeight,
     dislikeRadioMusic,
     dismissSkipPrompt,
     exitHeartbeatMode,
     exitRadio,
     exitThemeRadio,
-    isHeartbeatAutoCluesEnabled,
     refreshRadioQueue,
-    removeHeartbeatClue,
-    setHeartbeatAutoCluesEnabled,
-    setHeartbeatPrimaryClue,
     startHeartbeatRadio,
     undoDislike,
   } from '@/modules/radio/actions'
@@ -47,7 +40,6 @@
 
   let queueVisible = $state(false)
   let reportVisible = $state(false)
-  let report = $state<WeeklyReport | null>(null)
   let themePicker = $state<RadioThemeKind | null>(null)
   const THEME_KINDS = ['style', 'scene', 'mood'] as const
   const THEME_KIND_NAMES: Record<RadioThemeKind, string> = { style: '曲风电台', scene: '场景电台', mood: '心情电台' }
@@ -60,18 +52,6 @@
     if (theme.kind === 'scene') return getSceneLabel(theme.key)
     return getMoodLabel(theme.key)
   })
-  const STYLE_LABELS: Record<string, string> = {
-    pop: '华语流行',
-    cantonese: '粤语',
-    guofeng: '国风',
-    western: '英文',
-    rap: '说唱',
-    country: '乡村',
-    other: '其他',
-    taste: '偏好',
-    heartbeat: '心动',
-    random: '随机',
-  }
   const upcoming = $derived.by(() => {
     const list = $playList
     const start = ($playInfo.index ?? -1) + 1
@@ -84,170 +64,19 @@
     return items
   })
   const openReport = () => {
-    report = getWeeklyReport()
     reportVisible = true
-  }
-  const reportText = (r: WeeklyReport) => {
-    const lines = [
-      $t('radio__report_title'),
-      $t('radio__report_summary', { songs: r.songs, minutes: r.minutes, finished: r.finished, skipped: r.skipped }),
-    ]
-    if (r.topSingers.length) {
-      lines.push($t('radio__report_top_singers', { list: r.topSingers.map((item) => `${item.name}×${item.count}`).join('、') }))
-    }
-    if (r.styles.length) {
-      lines.push(
-        $t('radio__report_styles', {
-          list: r.styles.map((item) => `${STYLE_LABELS[item.style] ?? item.style}×${item.count}`).join('、'),
-        })
-      )
-    }
-    if (r.weeklyTrend.some((n) => n > 0)) {
-      lines.push($t('radio__report_trend', { list: r.weeklyTrend.join(' → ') }))
-    }
-    if (r.peakHour != null) {
-      lines.push($t('radio__report_hours', { from: r.peakHour, to: (r.peakHour + 1) % 24 }))
-    }
-    if (r.finished + r.skipped > 0) {
-      lines.push($t('radio__report_completion', { rate: Math.round(r.completionRate * 100) }))
-    }
-    return lines.join('\n')
-  }
-  const exportReport = async () => {
-    try {
-      await clipboardWriteText(reportText(report ?? getWeeklyReport()))
-      showNotify($t('radio__report_copied'), 2)
-    } catch {
-      showNotify($t('radio__report_copy_failed'), 2)
-    }
   }
   // ---- 心动线索管理 ----
   let cluePanelVisible = $state(false)
-  const clueContributions = $derived.by(() => {
-    const counts: Record<string, number> = {}
-    for (const reason of Object.values(radioState.reasons)) {
-      if (reason.kind === 'heartbeatMatch' && reason.clue) {
-        counts[reason.clue] = (counts[reason.clue] ?? 0) + 1
-      } else if (reason.kind === 'heartbeatStyle' && reason.value) {
-        counts[reason.value] = (counts[reason.value] ?? 0) + 1
-      }
-    }
-    return counts
-  })
-  const clueMaxContribution = $derived.by(() => {
-    let max = 1
-    for (const count of Object.values(clueContributions)) {
-      if (count > max) max = count
-    }
-    return max
-  })
-  const clueWeightPercent = (weight?: number) => Math.min(100, Math.max(10, ((weight ?? 1) / 2) * 100))
-  const clueContribPercent = (name: string) => {
-    const count = clueContributions[name] ?? 0
-    return count ? Math.max(8, Math.round((count / clueMaxContribution) * 100)) : 0
-  }
-  const addClueFromFavorites = () => {
-    void addHeartbeatCluesFromFavorites(2)
-  }
-  let autoCluesOn = $state(isHeartbeatAutoCluesEnabled())
-  const toggleAutoClues = () => {
-    autoCluesOn = !autoCluesOn
-    setHeartbeatAutoCluesEnabled(autoCluesOn)
-  }
   // ---- 离线缓存面板（IndexedDB 离线音频缓存） ----
   let cacheVisible = $state(false)
-  let cacheLoading = $state(false)
-  let cacheEntries = $state<Array<{ url: string; size: number; name?: string; singer?: string }>>([])
-  const openCachePanel = async () => {
+  const openCachePanel = () => {
     cacheVisible = true
-    cacheLoading = true
-    try {
-      const tracks = await listOfflineTracks()
-      cacheEntries = tracks.map((track) => ({
-        url: track.id,
-        size: track.size,
-        name: track.name,
-        singer: track.singer,
-      }))
-    } finally {
-      cacheLoading = false
-    }
-  }
-  const cacheTotalMb = $derived.by(() => {
-    const total = cacheEntries.reduce((sum, entry) => sum + entry.size, 0)
-    return (total / 1024 / 1024).toFixed(1)
-  })
-  const clearAudioCache = async () => {
-    try {
-      await clearOfflineTracks()
-    } catch {}
-    cacheEntries = []
-    showNotify($t('radio__cache_cleared'), 2)
   }
   // ---- 音源健康面板 ----
-  interface SourceRow {
-    id: string
-    name: string
-    platform: string
-    subscription: string
-    enabled: boolean
-    searchOk: boolean
-    mediaOk: boolean
-    mediaMs?: number
-    error?: string
-  }
   let sourcesVisible = $state(false)
-  let sourcesLoading = $state(false)
-  let probing = $state(false)
-  let sourceEntries = $state<SourceRow[]>([])
-  const loadSourcesPanel = async () => {
-    sourcesLoading = true
-    try {
-      const cfg = (await getExtensionConfigValues('musicfree-source-loader', [
-        'subscribedSources',
-        'enabledSubscriptionSources',
-      ])) as {
-        subscribedSources?: Array<{
-          id?: string
-          name?: string
-          platform?: string
-          displayName?: string
-          subscriptionName?: string
-          health?: { searchOk?: boolean; mediaOk?: boolean; mediaMs?: number; mediaError?: string; searchError?: string }
-        }>
-        enabledSubscriptionSources?: string[]
-      }
-      const enabled = new Set(cfg.enabledSubscriptionSources ?? [])
-      sourceEntries = (cfg.subscribedSources ?? []).map((src) => ({
-        id: src.id ?? '',
-        name: src.displayName ?? src.name ?? src.platform ?? src.id ?? '',
-        platform: src.platform ?? '',
-        subscription: src.subscriptionName ?? '',
-        enabled: enabled.has(src.id ?? ''),
-        searchOk: !!src.health?.searchOk,
-        mediaOk: !!src.health?.mediaOk,
-        mediaMs: src.health?.mediaMs,
-        error: src.health?.mediaError ?? src.health?.searchError ?? '',
-      }))
-      sourceEntries.sort((a, b) => Number(b.enabled) - Number(a.enabled) || Number(b.mediaOk) - Number(a.mediaOk))
-    } catch {
-      sourceEntries = []
-    } finally {
-      sourcesLoading = false
-    }
-  }
-  const openSourcesPanel = async () => {
+  const openSourcesPanel = () => {
     sourcesVisible = true
-    await loadSourcesPanel()
-  }
-  const reprobeSources = async () => {
-    if (probing) return
-    probing = true
-    try {
-      await runSourceProbeNow()
-    } catch {}
-    probing = false
-    await loadSourcesPanel()
   }
   // ---- 当前播放来源 / 离线缓存命中 ----
   const PLATFORM_LABELS: Record<string, string> = {
@@ -861,211 +690,17 @@
     {#if themePicker}
       <ThemePickerPanel kind={themePicker} onclose={() => (themePicker = null)} />
     {/if}
-    {#if reportVisible && report}
-      <div class="overlay-panel report-panel">
-        <div class="panel-header">
-          <span>{$t('radio__report_title')}</span>
-          <div class="panel-header-actions">
-            <button type="button" class="panel-action" onclick={() => void exportReport()}>
-              {$t('radio__report_export')}
-            </button>
-            <button type="button" class="panel-close" onclick={() => (reportVisible = false)}>×</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          <p class="report-line">
-            {$t('radio__report_summary', {
-              songs: report.songs,
-              minutes: report.minutes,
-              finished: report.finished,
-              skipped: report.skipped,
-            })}
-          </p>
-          {#if report.topSingers.length}
-            <p class="report-line">
-              {$t('radio__report_top_singers', {
-                list: report.topSingers.map((item) => `${item.name}×${item.count}`).join('、'),
-              })}
-            </p>
-          {/if}
-          {#if report.styles.length}
-            <p class="report-line">
-              {$t('radio__report_styles', {
-                list: report.styles.map((item) => `${STYLE_LABELS[item.style] ?? item.style}×${item.count}`).join('、'),
-              })}
-            </p>
-          {/if}
-          {#if report.weeklyTrend.some((n) => n > 0)}
-            <p class="report-line">
-              {$t('radio__report_trend', { list: report.weeklyTrend.join(' → ') })}
-            </p>
-          {/if}
-          {#if report.peakHour != null}
-            <p class="report-line">
-              {$t('radio__report_hours', { from: report.peakHour, to: (report.peakHour + 1) % 24 })}
-            </p>
-          {/if}
-          {#if report.finished + report.skipped > 0}
-            <p class="report-line">
-              {$t('radio__report_completion', { rate: Math.round(report.completionRate * 100) })}
-            </p>
-          {/if}
-        </div>
-      </div>
+    {#if reportVisible}
+      <ReportPanel onclose={() => (reportVisible = false)} />
     {/if}
     {#if cluePanelVisible && radioState.heartbeat}
-      <div class="overlay-panel clues-panel">
-        <div class="panel-header">
-          <span>{$t('radio__heartbeat_manage')}（{radioState.heartbeatClues.length}）</span>
-          <div class="panel-header-actions">
-            <button
-              type="button"
-              class="panel-action"
-              class:active={autoCluesOn}
-              aria-pressed={autoCluesOn}
-              onclick={toggleAutoClues}
-            >
-              {$t('radio__heartbeat_auto_clues')}{autoCluesOn ? ' ✓' : ''}
-            </button>
-            <button type="button" class="panel-action" onclick={addClueFromFavorites}>
-              {$t('radio__heartbeat_from_fav')}
-            </button>
-            <button type="button" class="panel-close" onclick={() => (cluePanelVisible = false)}>×</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          {#each radioState.heartbeatClues as clue (clue.id)}
-            <div class="clue-card">
-              <div class="clue-head">
-                <span class="clue-title">
-                  <span class="clue-pulse" aria-hidden="true"></span>
-                  {clue.name}<span class="queue-singer"> · {clue.singer}</span>
-                  {#if clue.id === radioState.heartbeatSong?.id}
-                    <span class="clue-primary-tag">{$t('radio__heartbeat_primary')}</span>
-                  {/if}
-                </span>
-                <span class="queue-actions">
-                  <button
-                    type="button"
-                    class="clue-weight"
-                    title={$t('radio__heartbeat_weight')}
-                    onclick={() => cycleHeartbeatClueWeight(clue.id)}
-                  >
-                    ×{radioState.heartbeatClueWeights[clue.id] ?? 1}
-                  </button>
-                  {#if clue.id !== radioState.heartbeatSong?.id}
-                    <button type="button" class="panel-action" onclick={() => void setHeartbeatPrimaryClue(clue.id)}>
-                      {$t('radio__heartbeat_set_primary')}
-                    </button>
-                    <button
-                      type="button"
-                      class="queue-remove"
-                      aria-label={$t('radio__remove')}
-                      onclick={() => void removeHeartbeatClue(clue.id)}
-                    >
-                      ×
-                    </button>
-                  {/if}
-                </span>
-              </div>
-              <div class="clue-viz">
-                <div class="clue-bar-row">
-                  <span class="clue-viz-label">{$t('radio__clue_weight_label')}</span>
-                  <div class="clue-bar weight">
-                    <span style={`width:${clueWeightPercent(radioState.heartbeatClueWeights[clue.id])}%`}></span>
-                  </div>
-                  <span class="clue-viz-num">×{radioState.heartbeatClueWeights[clue.id] ?? 1}</span>
-                </div>
-                <div class="clue-bar-row">
-                  <span class="clue-viz-label">{$t('radio__clue_contrib_label')}</span>
-                  <div class="clue-bar contrib">
-                    <span style={`width:${clueContribPercent(clue.name)}%`}></span>
-                  </div>
-                  <span class="clue-viz-num">{$t('radio__heartbeat_contributed', { n: clueContributions[clue.name] ?? 0 })}</span>
-                </div>
-              </div>
-            </div>
-          {/each}
-        </div>
-      </div>
+      <CluePanel onclose={() => (cluePanelVisible = false)} />
     {/if}
     {#if cacheVisible}
-      <div class="overlay-panel cache-panel">
-        <div class="panel-header">
-          <span>{$t('radio__cache_title')}</span>
-          <div class="panel-header-actions">
-            <button type="button" class="panel-action" onclick={() => void clearAudioCache()}>
-              {$t('radio__cache_clear')}
-            </button>
-            <button type="button" class="panel-close" onclick={() => (cacheVisible = false)}>×</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          {#if cacheLoading}
-            <p class="panel-empty">…</p>
-          {:else if cacheEntries.length}
-            <p class="report-line">{$t('radio__cache_summary', { n: cacheEntries.length, size: cacheTotalMb })}</p>
-            {#each cacheEntries as entry (entry.url)}
-              <div class="queue-row">
-                <span class="queue-name"
-                  >{entry.name || entry.url}{#if entry.singer}<span class="queue-singer"> · {entry.singer}</span>{/if}</span
-                >
-                <span class="queue-actions">
-                  <span class="clue-viz-num">{(entry.size / 1024 / 1024).toFixed(1)} MB</span>
-                </span>
-              </div>
-            {/each}
-            <p class="cache-hint">{$t('radio__cache_hint')}</p>
-          {:else}
-            <p class="panel-empty">{$t('radio__cache_empty')}</p>
-          {/if}
-        </div>
-      </div>
+      <CachePanel onclose={() => (cacheVisible = false)} />
     {/if}
     {#if sourcesVisible}
-      <div class="overlay-panel sources-panel">
-        <div class="panel-header">
-          <span>{$t('radio__sources_title')}</span>
-          <div class="panel-header-actions">
-            <button type="button" class="panel-action" onclick={() => void showTasteProfileModal()}>口味画像</button>
-            <button type="button" class="panel-action" onclick={() => void showDiagnosticsModal()}>诊断</button>
-            <button type="button" class="panel-action" disabled={probing} onclick={() => void reprobeSources()}>
-              {probing ? $t('radio__sources_probing') : $t('radio__sources_reprobe')}
-            </button>
-            <button type="button" class="panel-close" onclick={() => (sourcesVisible = false)}>×</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          {#if sourcesLoading}
-            <p class="panel-empty">…</p>
-          {:else if sourceEntries.length}
-            {#each sourceEntries as src (src.id)}
-              <div class="source-row">
-                <span class="source-name">
-                  <span class="source-platform">{src.name}</span>
-                  <span class="source-sub">{src.subscription}</span>
-                </span>
-                <span class="source-badges">
-                  <span class="badge" class:ok={src.enabled} class:off={!src.enabled}>
-                    {src.enabled ? $t('radio__sources_enabled') : $t('radio__sources_disabled')}
-                  </span>
-                  <span class="badge" class:ok={src.searchOk} class:off={!src.searchOk}>
-                    {$t('radio__sources_search')}{src.searchOk ? ' ✓' : ' ✗'}
-                  </span>
-                  <span class="badge" class:ok={src.mediaOk} class:off={!src.mediaOk} title={src.error || ''}>
-                    {$t('radio__sources_media')}{src.mediaOk ? (src.mediaMs != null ? ` ${src.mediaMs}ms` : ' ✓') : ' ✗'}
-                  </span>
-                </span>
-              </div>
-              {#if src.error && !src.mediaOk}
-                <p class="source-error">{src.error}</p>
-              {/if}
-            {/each}
-          {:else}
-            <p class="panel-empty">{$t('radio__sources_disabled')}</p>
-          {/if}
-        </div>
-      </div>
+      <SourcesPanel onclose={() => (sourcesVisible = false)} />
     {/if}
     {#if radioState.skipPrompt}
       <div class="undo-bar skip-prompt-bar" role="status">
@@ -1236,251 +871,6 @@
       opacity: 0.5;
     }
   }
-  .overlay-panel {
-    position: absolute;
-    inset: 0;
-    z-index: 10;
-    display: flex;
-    flex-flow: column nowrap;
-    background-color: var(--color-content-background);
-  }
-  .panel-header {
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: space-between;
-    padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 8px;
-    font-size: 15px;
-    font-weight: 600;
-    border-bottom: 1px solid var(--color-border);
-  }
-  .panel-close {
-    width: 32px;
-    height: 32px;
-    font-size: 20px;
-    color: var(--color-font);
-    cursor: pointer;
-    background: transparent;
-    border: none;
-  }
-  .panel-header-actions {
-    display: flex;
-    flex: none;
-    gap: 4px;
-    align-items: center;
-  }
-  .panel-action {
-    padding: 4px 10px;
-    font-size: 12px;
-    color: var(--color-primary);
-    white-space: nowrap;
-    cursor: pointer;
-    background: transparent;
-    border: 1px solid var(--color-primary);
-    border-radius: 999px;
-
-    &:disabled {
-      cursor: default;
-      opacity: 0.5;
-    }
-  }
-  .queue-actions {
-    display: flex;
-    flex: none;
-    gap: 2px;
-    align-items: center;
-  }
-  .queue-move {
-    flex: none;
-    width: 28px;
-    height: 28px;
-    font-size: 15px;
-    color: var(--color-font-label);
-    cursor: pointer;
-    background: transparent;
-    border: none;
-
-    &:disabled {
-      cursor: default;
-      opacity: 0.3;
-    }
-  }
-  .queue-move.queue-top {
-    width: auto;
-    padding: 0 7px;
-    font-size: 11px;
-    font-weight: 600;
-    white-space: nowrap;
-    background: var(--glass-bg);
-    border: 1px solid var(--glass-border);
-    border-radius: 999px;
-  }
-  .panel-body {
-    flex: auto;
-    padding: 8px 16px calc(12px + env(safe-area-inset-bottom, 0px));
-    overflow-y: auto;
-  }
-  .queue-row {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    justify-content: space-between;
-    padding: 9px 2px;
-    border-bottom: 1px solid var(--color-border);
-  }
-  .queue-add-row {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    margin: 4px 0 10px;
-  }
-  .queue-add-input {
-    flex: 1;
-    min-width: 0;
-    padding: 7px 10px;
-    font-size: 13px;
-    color: var(--color-font);
-    background: var(--color-border);
-    border: none;
-    border-radius: 8px;
-    outline: none;
-  }
-  .queue-add-results {
-    margin-bottom: 10px;
-    border-bottom: 1px solid var(--color-border);
-  }
-  .queue-add-more {
-    display: flex;
-    justify-content: center;
-    padding: 8px 0;
-  }
-  .queue-batch-row {
-    display: flex;
-    gap: 8px;
-    justify-content: flex-end;
-    margin-bottom: 8px;
-  }
-  .queue-row[draggable='true'] {
-    cursor: grab;
-  }
-  .clue-primary-tag {
-    margin-left: 6px;
-    padding: 1px 6px;
-    font-size: 10px;
-    color: var(--hb-accent);
-    background: rgb(255 92 138 / 12%);
-    border: 1px solid rgb(255 92 138 / 30%);
-    border-radius: 999px;
-  }
-  .clue-contrib {
-    margin-left: 6px;
-    font-size: 11px;
-    color: var(--color-font-label);
-  }
-  .clue-weight {
-    flex: none;
-    height: 26px;
-    padding: 0 8px;
-    font-size: 12px;
-    color: var(--color-font);
-    cursor: pointer;
-    background: var(--color-border);
-    border: none;
-    border-radius: 999px;
-  }
-  .cache-hint {
-    font-size: 12px;
-    color: var(--color-font-label);
-  }
-  .source-row {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    justify-content: space-between;
-    padding: 8px 2px;
-  }
-  .source-name {
-    display: flex;
-    flex: 1;
-    flex-flow: column nowrap;
-    min-width: 0;
-  }
-  .source-platform {
-    overflow: hidden;
-    font-size: 13px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .source-sub {
-    font-size: 11px;
-    color: var(--color-font-label);
-  }
-  .source-badges {
-    display: flex;
-    flex: none;
-    flex-wrap: wrap;
-    gap: 4px;
-    justify-content: flex-end;
-  }
-  .badge {
-    padding: 1px 6px;
-    font-size: 10px;
-    white-space: nowrap;
-    border-radius: 999px;
-
-    &.ok {
-      color: #16a34a;
-      background: rgb(22 163 74 / 12%);
-    }
-    &.off {
-      color: var(--color-font-label);
-      background: rgb(128 128 128 / 12%);
-      opacity: 0.75;
-    }
-  }
-  .source-error {
-    margin: -4px 0 8px;
-    font-size: 11px;
-    color: var(--color-font-label);
-    word-break: break-all;
-    opacity: 0.8;
-  }
-  .hint-meta {
-    opacity: 0.75;
-  }
-  .queue-name {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    font-size: 13px;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  .queue-singer {
-    color: var(--color-font-label);
-  }
-  .queue-remove {
-    flex: none;
-    width: 28px;
-    height: 28px;
-    font-size: 16px;
-    color: var(--color-font-label);
-    cursor: pointer;
-    background: transparent;
-    border: none;
-  }
-  .panel-empty {
-    padding: 20px 0;
-    font-size: 13px;
-    color: var(--color-font-label);
-    text-align: center;
-  }
-  .report-line {
-    margin: 10px 0;
-    font-size: 13px;
-    line-height: 1.6;
-  }
-
   .building-box {
     display: flex;
     flex: auto;
@@ -3009,96 +2399,6 @@
       opacity: 0;
     }
   }
-  .clue-card {
-    padding: 12px 12px 10px;
-    margin: 8px 0;
-    background: color-mix(in srgb, var(--color-content-background) 66%, transparent);
-    border: 1px solid color-mix(in srgb, var(--color-font) 10%, transparent);
-    border-radius: 16px;
-    box-shadow: 0 8px 20px rgb(0 0 0 / 8%);
-    -webkit-backdrop-filter: blur(18px) saturate(150%);
-    backdrop-filter: blur(18px) saturate(150%);
-  }
-  .clue-head {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .clue-title {
-    display: flex;
-    flex: 1;
-    gap: 5px;
-    align-items: center;
-    min-width: 0;
-    overflow: hidden;
-    font-size: 13px;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .clue-pulse {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    background: #ff5c8a;
-    border-radius: 50%;
-    box-shadow: 0 0 0 0 rgb(255 92 138 / 55%);
-    animation: clue-pulse 1.8s ease-out infinite;
-  }
-  @keyframes clue-pulse {
-    0% {
-      box-shadow: 0 0 0 0 rgb(255 92 138 / 55%);
-    }
-    100% {
-      box-shadow: 0 0 0 8px rgb(255 92 138 / 0%);
-    }
-  }
-  .clue-viz {
-    display: flex;
-    flex-flow: column nowrap;
-    gap: 6px;
-    margin-top: 9px;
-  }
-  .clue-bar-row {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-  }
-  .clue-viz-label {
-    flex: none;
-    width: 34px;
-    font-size: 10px;
-    color: var(--color-font-label);
-    opacity: 0.8;
-  }
-  .clue-viz-num {
-    flex: none;
-    min-width: 40px;
-    font-size: 10px;
-    color: var(--color-font-label);
-    text-align: right;
-    opacity: 0.8;
-  }
-  .clue-bar {
-    position: relative;
-    flex: 1;
-    height: 5px;
-    overflow: hidden;
-    background: color-mix(in srgb, var(--color-font) 10%, transparent);
-    border-radius: 999px;
-    > span {
-      display: block;
-      height: 100%;
-      background: linear-gradient(90deg, #ff5c8a, #ff9bb8);
-      border-radius: inherit;
-      transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    &.contrib > span {
-      background: linear-gradient(90deg, #a855f7, #d8b4fe);
-    }
-  }
-
   .feedback-hint {
     margin-top: 4px;
     font-size: 11px;
@@ -3169,8 +2469,5 @@
     padding: 8px 2px;
     font-size: 12px;
     color: var(--color-font-label);
-  }
-  .panel-action.active {
-    color: var(--color-primary);
   }
 </style>
