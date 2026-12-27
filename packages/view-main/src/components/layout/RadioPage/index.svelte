@@ -194,17 +194,6 @@
         <span></span>
       {/if}
       <div class="topbar-right">
-        <button
-          type="button"
-          class="zen-btn"
-          aria-label="纯享歌词"
-          title="纯享歌词"
-          onclick={() => {
-            window.dispatchEvent(new Event('anylisten-lyric-zen-open'))
-          }}
-        >
-          <SvgIcon name="lrc_on" />
-        </button>
         <button type="button" class="exit-btn" onclick={exitRadio}>{$t('radio__exit')}</button>
       </div>
     </div>
@@ -232,6 +221,17 @@
               <Image src={$musicInfo.pic} />
             </div>
           {/key}
+          <button
+            type="button"
+            class="zen-btn cover-zen-btn"
+            aria-label="纯享歌词"
+            title="纯享歌词"
+            onclick={() => {
+              window.dispatchEvent(new Event('anylisten-lyric-zen-open'))
+            }}
+          >
+            <SvgIcon name="lrc_on" />
+          </button>
         </div>
         <div class="info">
           {#key $playMusicInfo?.musicInfo?.id ?? $musicInfo?.id ?? ''}
@@ -1436,6 +1436,12 @@
     width: 34px;
     padding: 0;
     font-size: 16px;
+  }
+  .cover-zen-btn {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    z-index: 2;
   }
   .exit-btn {
     padding: 0 14px;
