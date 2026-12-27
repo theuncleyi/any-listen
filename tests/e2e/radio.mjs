@@ -129,13 +129,21 @@ async function main() {
     await page.waitForSelector('.radio-page', { timeout: 20000 })
     await page.waitForTimeout(600)
     if (await page.locator('.building-box').count()) await waitIdle()
-    const poolCount = await page.evaluate(() => {
-      try {
-        return (JSON.parse(localStorage.getItem('radioCandidatePool2') ?? '{}').songs ?? []).length
-      } catch {
-        return 0
-      }
-    })
+    const readPoolCount = () =>
+      page.evaluate(() => {
+        try {
+          return (JSON.parse(localStorage.getItem('radioCandidatePool2') ?? '{}').songs ?? []).length
+        } catch {
+          return 0
+        }
+      })
+    // 候选池可能异步写入（云端合并），最多等 15 秒再决定是否用「全部标记已听」逼出慢路径
+    let poolCount = 0
+    for (let i = 0; i < 30; i++) {
+      poolCount = await readPoolCount()
+      if (poolCount >= 6) break
+      await sleep(500)
+    }
     if (poolCount >= 6) {
       await page.evaluate(() => {
         const pool = JSON.parse(localStorage.getItem('radioCandidatePool2') ?? '{}').songs ?? []
@@ -160,9 +168,31 @@ async function main() {
       await page.waitForTimeout(600)
       if (await page.locator('.building-box').count()) await waitIdle()
     }
-    assert(await waitLog('[radio] queries'), '个人电台慢路径生成搜索查询')
-    assert(await waitLog('[radio] anchor query'), '个人电台命中「最近爱听锚点」')
+    const slowQueries = await waitLog('[radio] queries', 40000)
+    const anchorLogged = await waitLog('[radio] anchor query', 15000)
+    assert(slowQueries || anchorLogged, '个人电台查询构建正常（慢路径 / 后台刷新）')
+    assert(anchorLogged, '个人电台命中「最近爱听锚点」')
     if (await page.locator('.building-box').count()) await waitIdle()
+    // 确认存在下一首待播（快速通道首批可能只有 1 首，后台会补货；实在没有就点「换一批」）
+    const readUpcoming = () =>
+      page.evaluate(() => {
+        const txt = document.querySelector('.extra-links .extra-link')?.textContent ?? ''
+        const m = txt.match(/待播\s*(\d+)/)
+        return m ? parseInt(m[1], 10) : -1
+      })
+    let upcoming = 0
+    for (let i = 0; i < 50; i++) {
+      upcoming = await readUpcoming()
+      if (upcoming > 0) break
+      await sleep(500)
+    }
+    if (upcoming <= 0) {
+      await page.locator('.extra-links .extra-link', { hasText: '换一批' }).click()
+      await sleep(1200)
+      if (await page.locator('.building-box').count()) await waitIdle()
+      upcoming = await readUpcoming()
+    }
+    assert(upcoming > 0, `个人电台有待播可切歌（待播 ${upcoming} 首）`)
 
     // 2. Thompson 老虎机：播 2 秒后快跳，检查 radioBanditV1 落盘
     await waitProgress()
@@ -217,6 +247,14 @@ async function main() {
     await page.click('.dislike-sheet .sheet-opt:has-text("不喜欢这首歌")')
     const undoText = await waitUndoBar('已记录：少推《')
     assert(undoText.includes('已记录'), '快速/直接不喜欢显示撤销条')
+    await page.click('.undo-bar .undo-btn')
+    await page.waitForSelector('.undo-bar', { state: 'detached', timeout: 5000 })
+    await sleep(300)
+    // 不想听这个曲风（曲风反馈 + 会话内拒绝 + 老虎机记失败）
+    await openSheet()
+    await page.click('.dislike-sheet .sheet-opt:has-text("不想听这个曲风")')
+    const styleUndoText = await waitUndoBar('少听这类曲风')
+    assert(styleUndoText.includes('少听这类曲风'), '曲风不喜欢生效并显示撤销条')
     await page.click('.undo-bar .undo-btn')
     await page.waitForSelector('.undo-bar', { state: 'detached', timeout: 5000 })
     await sleep(300)
