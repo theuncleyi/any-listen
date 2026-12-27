@@ -92,9 +92,11 @@ async function main() {
     const start = Date.now()
     while (Date.now() - start < 25000) {
       const { time } = await getSong()
-      const m = time.match(/^(\d+):(\d+)/)
+      // 要求总时长也已知：recordSongOutcome 在 maxPlayTime=0 时返回 ignored，老虎机不会落盘
+      const m = time.match(/^(\d+):(\d+)\s*\/\s*(\d+):(\d+)/)
       const sec = m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : 0
-      if (sec >= 2) return sec
+      const max = m ? parseInt(m[3], 10) * 60 + parseInt(m[4], 10) : 0
+      if (sec >= 2 && max > 0) return sec
       await sleep(500)
     }
     return 0
@@ -203,8 +205,8 @@ async function main() {
 
     // 2. Thompson 老虎机：播 2 秒后快跳，检查 radioBanditV1 落盘
     let playedSec = await waitProgress()
-    if (playedSec < 2) {
-      // 首曲流加载慢没起播：切一首再等起播，避免拿无效样本误判
+    for (let attempt = 0; attempt < 2 && playedSec < 2; attempt++) {
+      // 首曲流加载慢没起播 / 时长未知：切一首再等起播，避免拿无效样本误判
       await page.locator('.dock .actions button.act-btn').last().click()
       await sleep(1500)
       await waitIdle()
