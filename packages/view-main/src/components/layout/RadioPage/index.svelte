@@ -11,32 +11,34 @@
   import CluePanel from './CluePanel.svelte'
   import CachePanel from './CachePanel.svelte'
   import SourcesPanel from './SourcesPanel.svelte'
-  import { showNotify } from '@/components/apis/notify'
-  import { lyricLines } from '@/modules/lyric/reactive.svelte'
-  import { seekTo, skipNext, skipPrev, togglePlay } from '@/modules/player/actions'
+  import { useRadioAmbient } from './useRadioAmbient.svelte'
+  import { useRadioCacheHit } from './useRadioCacheHit.svelte'
+  import { useRadioDislike } from './useRadioDislike.svelte'
+  import { useRadioLyric } from './useRadioLyric.svelte'
+  import { useRadioSwipeSkip } from './useRadioSwipeSkip.svelte'
+  import { seekTo, skipNext, togglePlay } from '@/modules/player/actions'
   import { musicInfo, playInfo, playList, playMusicInfo, playing, progress } from '@/modules/player/reactive.svelte'
-  import { buildUrl } from '@any-listen/web'
-  import { appState } from '@/modules/app/store/state'
-  import { extractAmbientColors } from '@/modules/radio/ambient'
   import { getMoodLabel, getSceneLabel, getStyleLabel, type RadioThemeKind } from '@/modules/radio/themes'
-  import { getSongPlatform } from '@/modules/radio/platformHealth'
   import { getCurrentTime, getDuration, getSrc } from '@/plugins/player'
-  import { hasOfflineTrack } from '@/modules/offlineCache/audioCache'
   import { playerState } from '@/modules/player/store/state'
   import {
     applySkipPrompt,
     closeRadioPage,
-    dislikeRadioMusic,
     dismissSkipPrompt,
     exitHeartbeatMode,
     exitRadio,
     exitThemeRadio,
     refreshRadioQueue,
     startHeartbeatRadio,
-    undoDislike,
   } from '@/modules/radio/actions'
-  import { radioState, type RadioLastDislike } from '@/modules/radio/state.svelte'
+  import { radioState } from '@/modules/radio/state.svelte'
   import { t } from '@/plugins/i18n'
+
+  const lyric = useRadioLyric()
+  const ambient = useRadioAmbient()
+  const dislike = useRadioDislike()
+  const cacheHitState = useRadioCacheHit()
+  const swipe = useRadioSwipeSkip()
 
   let queueVisible = $state(false)
   let reportVisible = $state(false)
@@ -78,74 +80,6 @@
   const openSourcesPanel = () => {
     sourcesVisible = true
   }
-  // ---- 当前播放来源 / 离线缓存命中 ----
-  const PLATFORM_LABELS: Record<string, string> = {
-    kugou: '酷狗',
-    qq: 'QQ音乐',
-    kuwo: '酷我',
-    netease: '网易云',
-    qishui: '汽水',
-    migu: '咪咕',
-    bilibili: 'B站',
-  }
-  const playingPlatformLabel = $derived.by(() => {
-    const info = $playMusicInfo?.musicInfo
-    if (!info) return ''
-    const platform = getSongPlatform(info)
-    return platform ? PLATFORM_LABELS[platform] ?? platform : ''
-  })
-  let cacheHit = $state(false)
-  let cacheCheckTimer: ReturnType<typeof setTimeout> | null = null
-  const checkCacheHit = (id?: string) => {
-    if (cacheCheckTimer != null) window.clearTimeout(cacheCheckTimer)
-    if (!id) {
-      cacheHit = false
-      return
-    }
-    cacheCheckTimer = window.setTimeout(() => {
-      cacheCheckTimer = null
-      void hasOfflineTrack(id)
-        .then((has) => {
-          if ($playMusicInfo?.musicInfo?.id === id) cacheHit = has
-        })
-        .catch(() => {})
-    }, 1500)
-  }
-  $effect(() => {
-    const id = $playMusicInfo?.musicInfo?.id
-    cacheHit = false
-    checkCacheHit(id)
-  })
-  let undoInfo = $state<RadioLastDislike | null>(null)
-  let undoTimer: ReturnType<typeof setTimeout> | null = null
-  const setUndoInfo = (entry: RadioLastDislike) => {
-    undoInfo = entry
-    if (undoTimer) clearTimeout(undoTimer)
-    undoTimer = setTimeout(() => {
-      undoInfo = null
-      undoTimer = null
-    }, 8000)
-  }
-
-  const undoText = $derived.by(() => {
-    if (!undoInfo) return ''
-    const removed = undoInfo.removedItems?.length ?? 0
-    const removedText = removed > 0 ? `，已从待播移除 ${removed} 首` : ''
-    switch (undoInfo.kind) {
-      case 'singer':
-        return undoInfo.mutedUntil
-          ? `已记录：${undoInfo.singer} 7 天内不再播放${removedText}`
-          : `已记录：少推 ${undoInfo.singer} 的歌${removedText}`
-      case 'version':
-        return `已记录：少推《${undoInfo.name}》这个版本${removedText}`
-      case 'style':
-        return `已记录：少听这类曲风${removedText}`
-      case 'theme':
-        return `已退出「${undoInfo.themeLabel ?? '主题'}」主题`
-      default:
-        return `已记录：少推《${undoInfo.name}》${removedText}`
-    }
-  })
 
   const reasonText = $derived.by(() => {
     const id = $playMusicInfo?.musicInfo.id
@@ -189,114 +123,6 @@
     }
   })
 
-  // 用播放进度直接定位当前歌词句，避免依赖歌词库定时器（锁屏/后台或刚切歌时会丢行）
-  const lyricActiveIndex = $derived.by(() => {
-    const lines = $lyricLines
-    if (!lines.length) return -1
-    const nowMs = $progress.nowPlayTime * 1000
-    let idx = -1
-    for (let i = 0; i < lines.length; i++) {
-      const time = lines[i]?.time ?? 0
-      if (time <= nowMs) idx = i
-      else break
-    }
-    return idx < 0 ? 0 : idx
-  })
-  const lyricDisplayLines = $derived.by(() => {
-    const lines = $lyricLines
-    const out: Array<{ key: string; text: string; time: number; index: number }> = []
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      if (!line?.text) continue
-      out.push({ key: String(i), text: line.text, time: line.time, index: i })
-    }
-    return out
-  })
-  const lyricLinePos = (index: number) => {
-    const distance = index - lyricActiveIndex
-    if (distance === 0) return 'current'
-    if (distance === -1) return 'prev'
-    if (distance === 1) return 'next'
-    return distance < 0 ? 'far-prev' : 'far-next'
-  }
-  // ---- 歌词滚动选句：上下滑到某句，松手后播放进度跳到该句时间；点击仍切换播放/暂停 ----
-  let lyricScrollEl = $state<HTMLDivElement | null>(null)
-  let lyricUserTimer: number | null = null
-  let lyricProgrammaticUntil = 0
-  let lyricAutoSuspendUntil = 0
-  // 只有真实用户手势（触摸拖动/滚轮）触发的滚动才允许触发「松手跳句」，
-  // 自动居中/程序滚动产生的 scroll 事件一律忽略，否则会自动 seek 回当前句开头形成几秒循环
-  let lyricUserGesture = false
-  let lyricGestureTimer: number | null = null
-  const centerLyricLine = (index: number, smooth = true) => {
-    const el = lyricScrollEl
-    if (!el || index < 0) return
-    const node = el.querySelector<HTMLElement>(`[data-lidx="${index}"]`)
-    if (!node) return
-    const contRect = el.getBoundingClientRect()
-    const nodeRect = node.getBoundingClientRect()
-    const target = el.scrollTop + (nodeRect.top - contRect.top) + nodeRect.height / 2 - el.clientHeight / 2
-    lyricProgrammaticUntil = Date.now() + 1000
-    el.scrollTo({ top: Math.max(0, target), behavior: smooth ? 'smooth' : 'auto' })
-  }
-  const handleLyricScrollSettle = () => {
-    const el = lyricScrollEl
-    if (!el) return
-    const contRect = el.getBoundingClientRect()
-    if (!contRect.height) return
-    const centerY = contRect.top + contRect.height / 2
-    let bestNode: HTMLElement | null = null
-    let bestDist = Infinity
-    el.querySelectorAll<HTMLElement>('[data-lidx]').forEach((node) => {
-      const r = node.getBoundingClientRect()
-      const distance = Math.abs(r.top + r.height / 2 - centerY)
-      if (distance < bestDist) {
-        bestDist = distance
-        bestNode = node
-      }
-    })
-    if (!bestNode) return
-    const idx = Number((bestNode as HTMLElement).dataset.lidx)
-    const line = $lyricLines[idx]
-    if (!line || bestDist > contRect.height / 2) return
-    lyricAutoSuspendUntil = 0
-    const targetTime = Math.max(0, line.time / 1000)
-    // 目标句就是当前播放句时不再回跳开头（避免原地循环）
-    if (Math.abs(targetTime - playerState.progress.nowPlayTime) > 0.8) seekTo(targetTime)
-    centerLyricLine(idx, true)
-  }
-  const handleLyricGesture = () => {
-    if (Date.now() < lyricProgrammaticUntil) return
-    lyricUserGesture = true
-    if (lyricGestureTimer != null) window.clearTimeout(lyricGestureTimer)
-    lyricGestureTimer = window.setTimeout(() => {
-      lyricGestureTimer = null
-      if (lyricUserTimer == null) lyricUserGesture = false
-    }, 700)
-  }
-  const handleLyricUserScroll = () => {
-    if (!lyricUserGesture) return
-    if (Date.now() < lyricProgrammaticUntil) return
-    lyricAutoSuspendUntil = Date.now() + 4000
-    if (lyricUserTimer != null) window.clearTimeout(lyricUserTimer)
-    lyricUserTimer = window.setTimeout(() => {
-      lyricUserTimer = null
-      lyricUserGesture = false
-      handleLyricScrollSettle()
-    }, 240)
-  }
-  $effect(() => {
-    const idx = lyricActiveIndex
-    const songId = $playMusicInfo?.musicInfo?.id
-    const lines = $lyricLines
-    void songId
-    void lines
-    if (Date.now() < lyricAutoSuspendUntil) return
-    requestAnimationFrame(() => {
-      if (Date.now() >= lyricAutoSuspendUntil) centerLyricLine(idx, true)
-    })
-  })
-
   const forward20 = () => {
     const { nowPlayTime, maxPlayTime } = playerState.progress
     // 用音频元素的真实进度/时长计算，避免状态进度滞后导致快进落回循环点
@@ -306,65 +132,6 @@
     const max = Number.isFinite(dur) && dur > 0 ? dur : maxPlayTime || 0
     const target = now + 20
     seekTo(max ? Math.min(target, Math.max(0, max - 0.3)) : target)
-  }
-
-  // ---- 不喜欢：单击快速不喜欢当前歌；长按 / 右键展开精细面板 ----
-  let dislikeSheetVisible = $state(false)
-
-  let dislikeLongPressTimer: ReturnType<typeof setTimeout> | null = null
-  let dislikeLongPressed = false
-  let dislikeTouchStart = { x: 0, y: 0 }
-  const clearDislikeLongPress = () => {
-    if (dislikeLongPressTimer) {
-      clearTimeout(dislikeLongPressTimer)
-      dislikeLongPressTimer = null
-    }
-  }
-  onDestroy(() => {
-    clearDislikeLongPress()
-    if (undoTimer) clearTimeout(undoTimer)
-    if (cacheCheckTimer != null) window.clearTimeout(cacheCheckTimer)
-    if (lyricGestureTimer != null) window.clearTimeout(lyricGestureTimer)
-    if (lyricUserTimer != null) window.clearTimeout(lyricUserTimer)
-  })
-  const handleDislikeTouchStart = (event: TouchEvent) => {
-    const touch = event.touches[0]
-    if (!touch) return
-    dislikeLongPressed = false
-    dislikeTouchStart = { x: touch.clientX, y: touch.clientY }
-    clearDislikeLongPress()
-    dislikeLongPressTimer = setTimeout(() => {
-      dislikeLongPressTimer = null
-      dislikeLongPressed = true
-      dislikeSheetVisible = true
-    }, 480)
-  }
-  const handleDislikeTouchMove = (event: TouchEvent) => {
-    const touch = event.touches[0]
-    if (!touch) return
-    if (Math.abs(touch.clientX - dislikeTouchStart.x) > 8 || Math.abs(touch.clientY - dislikeTouchStart.y) > 8) {
-      clearDislikeLongPress()
-    }
-  }
-  const handleDislikeTouchEnd = () => {
-    clearDislikeLongPress()
-  }
-  const handleDislikeContextMenu = (event: MouseEvent) => {
-    event.preventDefault()
-    clearDislikeLongPress()
-    dislikeLongPressed = false
-    dislikeSheetVisible = true
-  }
-  const handleDislikeClick = () => {
-    if (dislikeLongPressed) {
-      dislikeLongPressed = false
-      return
-    }
-    void handleQuickDislike()
-  }
-  const handleQuickDislike = async () => {
-    const res = await dislikeRadioMusic('song')
-    if (res) setUndoInfo(res)
   }
 
   // ---- 连续快跳同一歌手提示 ----
@@ -378,89 +145,17 @@
     tastePanelVisible = true
   }
 
-  const handleUndo = async () => {
-    const ok = await undoDislike()
-    if (!ok) return
-    undoInfo = null
-    if (undoTimer) {
-      clearTimeout(undoTimer)
-      undoTimer = null
-    }
-    showNotify($t('radio__undo_done'), 3)
-  }
-
   // 点击整块区域（含下方“收藏”文字）都能触发收藏按钮
   const handleHeartAreaClick = (event: MouseEvent) => {
     if ((event.target as HTMLElement | null)?.closest('button')) return
     ;(event.currentTarget as HTMLElement | null)?.querySelector('button')?.click()
   }
 
-  // ---- 封面取色：生成沉浸式氛围背景（拿不到跨域像素时回退主题色） ----
-  let ambA = $state('')
-  let ambB = $state('')
-  let ambC = $state('')
-  let lastAmbientPic = ''
-  const updateAmbientColors = async (pic?: string | null) => {
-    if (!pic || pic === lastAmbientPic) return
-    lastAmbientPic = pic
-    const colors = await extractAmbientColors(pic)
-    if (!colors) return
-    ambA = colors.a
-    ambB = colors.b
-    ambC = colors.c
-  }
-  $effect(() => {
-    const pic = $musicInfo?.pic
-    void updateAmbientColors(pic)
+  onDestroy(() => {
+    dislike.cleanup()
+    cacheHitState.cleanup()
+    lyric.cleanup()
   })
-  const ambientStyle = $derived(
-    [ambA ? `--amb-a:${ambA}` : '', ambB ? `--amb-b:${ambB}` : '', ambC ? `--amb-c:${ambC}` : '']
-      .filter(Boolean)
-      .join(';')
-  )
-
-  // ---- 手机左右滑切歌（在封面/信息区，垂直滑动不拦截） ----
-  let swipeDx = $state(0)
-  let swiping = $state(false)
-  let touchStart: { x: number; y: number; active: boolean } | null = null
-  let swipeBlocked = false
-  const onSwipeStart = (event: TouchEvent) => {
-    const touch = event.touches[0]
-    if (!touch) return
-    touchStart = { x: touch.clientX, y: touch.clientY, active: false }
-    swipeBlocked = false
-    swiping = false
-    swipeDx = 0
-  }
-  const onSwipeMove = (event: TouchEvent) => {
-    if (!touchStart || swipeBlocked) return
-    const touch = event.touches[0]
-    if (!touch) return
-    const dx = touch.clientX - touchStart.x
-    const dy = touch.clientY - touchStart.y
-    if (!touchStart.active) {
-      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return
-      if (Math.abs(dx) <= Math.abs(dy) * 1.2) {
-        swipeBlocked = true
-        return
-      }
-      touchStart.active = true
-      swiping = true
-    }
-    swipeDx = Math.max(-130, Math.min(130, dx))
-  }
-  const onSwipeEnd = () => {
-    if (!touchStart) return
-    const wasActive = touchStart.active
-    const dx = swipeDx
-    touchStart = null
-    swiping = false
-    swipeDx = 0
-    if (wasActive && Math.abs(dx) > 66) {
-      if (dx < 0) void skipNext()
-      else void skipPrev()
-    }
-  }
 </script>
 
 {#if radioState.open}
@@ -468,7 +163,7 @@
     class="radio-page"
     class:heartbeat-page={radioState.heartbeat}
     class:playing={$playing}
-    style={ambientStyle}
+    style={ambient.ambientStyle}
   >
     <div class="ambient-bg" aria-hidden="true">
       <span class="ambient-blob a"></span>
@@ -522,15 +217,15 @@
     <div class="content">
       <div
         class="col-left"
-        ontouchstart={onSwipeStart}
-        ontouchmove={onSwipeMove}
-        ontouchend={onSwipeEnd}
-        ontouchcancel={onSwipeEnd}
+        ontouchstart={swipe.onSwipeStart}
+        ontouchmove={swipe.onSwipeMove}
+        ontouchend={swipe.onSwipeEnd}
+        ontouchcancel={swipe.onSwipeEnd}
       >
         <div
           class="cover-wrap"
-          class:swiping
-          style={`transform: translateX(${swipeDx * 0.45}px) rotate(${swipeDx * 0.018}deg)`}
+          class:swiping={swipe.swiping}
+          style={`transform: translateX(${swipe.swipeDx * 0.45}px) rotate(${swipe.swipeDx * 0.018}deg)`}
         >
           {#key $playMusicInfo?.musicInfo?.id ?? $musicInfo?.id ?? ''}
             <div class="cover">
@@ -546,9 +241,9 @@
             </div>
           {/key}
           <p class="time">
-            {$progress.nowPlayTimeStr} / {$progress.maxPlayTimeStr}{#if playingPlatformLabel}<span
-                class="time-meta"> · {playingPlatformLabel}</span
-              >{/if}{#if cacheHit}<span class="time-meta"> · {$t('radio__cache_hit')}</span>{/if}
+            {$progress.nowPlayTimeStr} / {$progress.maxPlayTimeStr}{#if cacheHitState.playingPlatformLabel}<span
+                class="time-meta"> · {cacheHitState.playingPlatformLabel}</span
+              >{/if}{#if cacheHitState.cacheHit}<span class="time-meta"> · {$t('radio__cache_hit')}</span>{/if}
           </p>
           {#if reasonText}
             <p class="reason">{reasonText}</p>
@@ -593,7 +288,7 @@
           role="button"
           tabindex="0"
           aria-label={$playing ? $t('player__pause') : $t('player__play')}
-          bind:this={lyricScrollEl}
+          bind:this={lyric.lyricScrollEl}
           onclick={togglePlay}
           onkeydown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {
@@ -601,14 +296,14 @@
               togglePlay()
             }
           }}
-          onscroll={handleLyricUserScroll}
-          onwheel={handleLyricGesture}
-          ontouchmove={handleLyricGesture}
-          ontouchstart={handleLyricGesture}
+          onscroll={lyric.handleLyricUserScroll}
+          onwheel={lyric.handleLyricGesture}
+          ontouchmove={lyric.handleLyricGesture}
+          ontouchstart={lyric.handleLyricGesture}
         >
           <div class="lyric-track">
-            {#each lyricDisplayLines as line (line.key)}
-              <p class="lyric-line {lyricLinePos(line.index)}" data-lidx={line.index}>{line.text}</p>
+            {#each lyric.lyricDisplayLines as line (line.key)}
+              <p class="lyric-line {lyric.lyricLinePos(line.index)}" data-lidx={line.index}>{line.text}</p>
             {/each}
           </div>
           {#if !$playing}
@@ -629,12 +324,12 @@
               class="act-btn dislike-btn"
               aria-label="不喜欢（长按更多）"
               aria-haspopup="dialog"
-              onclick={handleDislikeClick}
-              oncontextmenu={handleDislikeContextMenu}
-              ontouchstart={handleDislikeTouchStart}
-              ontouchmove={handleDislikeTouchMove}
-              ontouchend={handleDislikeTouchEnd}
-              ontouchcancel={handleDislikeTouchEnd}
+              onclick={dislike.handleDislikeClick}
+              oncontextmenu={dislike.handleDislikeContextMenu}
+              ontouchstart={dislike.handleDislikeTouchStart}
+              ontouchmove={dislike.handleDislikeTouchMove}
+              ontouchend={dislike.handleDislikeTouchEnd}
+              ontouchcancel={dislike.handleDislikeTouchEnd}
             >
               <span class="icon"><SvgIcon name="thumb-down" /></span>
               <span class="label">{$t('radio__dislike')}</span>
@@ -711,18 +406,18 @@
         </span>
       </div>
     {/if}
-    {#if undoInfo}
+    {#if dislike.undoInfo}
       <div class="undo-bar" role="status">
-        <span class="undo-text">{undoText}</span>
-        <button type="button" class="undo-btn" onclick={() => void handleUndo()}>{$t('radio__undo')}</button>
+        <span class="undo-text">{dislike.undoText}</span>
+        <button type="button" class="undo-btn" onclick={() => void dislike.handleUndo()}>{$t('radio__undo')}</button>
       </div>
     {/if}
-    {#if dislikeSheetVisible}
+    {#if dislike.dislikeSheetVisible}
       <DislikeSheet
-        onclose={() => (dislikeSheetVisible = false)}
-        onresult={setUndoInfo}
+        onclose={() => (dislike.dislikeSheetVisible = false)}
+        onresult={dislike.setUndoInfo}
         onopentaste={() => {
-          dislikeSheetVisible = false
+          dislike.dislikeSheetVisible = false
           tastePanelVisible = true
         }}
       />
