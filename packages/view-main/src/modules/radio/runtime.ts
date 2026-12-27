@@ -22,6 +22,9 @@ export const radioRuntime = {
   recentQuerySingers: [] as string[],
   replenishing: false,
   radioBuildSeq: 0,
+  // 同会话连续快跳同一歌手计数 / 已提示过的歌手（dislike.ts 读，lifecycle.ts 清理）
+  skipSingerCounts: new Map<string, number>(),
+  skipPromptedSingers: new Set<string>(),
 }
 
 export const sessionOnlineSingers = new Set<string>()

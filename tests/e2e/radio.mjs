@@ -80,6 +80,7 @@ async function main() {
       timeout: 60000,
     })
     await page.waitForTimeout(400)
+    await dismissSkipPromptBar()
   }
   const getSong = () =>
     page.evaluate(() => ({
@@ -98,17 +99,23 @@ async function main() {
     }
     return 0
   }
+  const UNDO_BAR = '.undo-bar:not(.skip-prompt-bar)'
+  const dismissSkipPromptBar = async () => {
+    const btn = page.locator('.skip-prompt-bar .undo-dismiss')
+    if (await btn.count()) await btn.first().click().catch(() => {})
+  }
   const openSheet = async () => {
+    await dismissSkipPromptBar()
     await page.click('.dislike-btn', { button: 'right' })
     await page.waitForSelector('.dislike-sheet .sheet-opt', { timeout: 5000 })
   }
   const waitUndoBar = async (txt, timeout = 10000) => {
     await page.waitForFunction(
-      (t) => (document.querySelector('.undo-bar .undo-text')?.textContent ?? '').includes(t),
+      (t) => (document.querySelector('.undo-bar:not(.skip-prompt-bar) .undo-text')?.textContent ?? '').includes(t),
       txt,
       { timeout }
     )
-    return page.evaluate(() => document.querySelector('.undo-bar .undo-text')?.textContent?.trim() ?? '')
+    return page.evaluate(() => document.querySelector('.undo-bar:not(.skip-prompt-bar) .undo-text')?.textContent?.trim() ?? '')
   }
   const waitLog = async (needle, timeout = 30000) => {
     const start = Date.now()
@@ -247,16 +254,16 @@ async function main() {
     await page.click('.dislike-sheet .sheet-opt:has-text("不喜欢这首歌")')
     const undoText = await waitUndoBar('已记录：少推《')
     assert(undoText.includes('已记录'), '快速/直接不喜欢显示撤销条')
-    await page.click('.undo-bar .undo-btn')
-    await page.waitForSelector('.undo-bar', { state: 'detached', timeout: 5000 })
+    await page.click(`${UNDO_BAR} .undo-btn`)
+    await page.waitForSelector(UNDO_BAR, { state: 'detached', timeout: 5000 })
     await sleep(300)
     // 不想听这个曲风（曲风反馈 + 会话内拒绝 + 老虎机记失败）
     await openSheet()
     await page.click('.dislike-sheet .sheet-opt:has-text("不想听这个曲风")')
     const styleUndoText = await waitUndoBar('少听这类曲风')
     assert(styleUndoText.includes('少听这类曲风'), '曲风不喜欢生效并显示撤销条')
-    await page.click('.undo-bar .undo-btn')
-    await page.waitForSelector('.undo-bar', { state: 'detached', timeout: 5000 })
+    await page.click(`${UNDO_BAR} .undo-btn`)
+    await page.waitForSelector(UNDO_BAR, { state: 'detached', timeout: 5000 })
     await sleep(300)
 
     // 5. 心情电台（治愈）：面板变为「不想听这类主题」→ 退出主题 → 撤销重进
@@ -277,7 +284,7 @@ async function main() {
       timeout: 10000,
     })
     await waitIdle()
-    await page.click('.undo-bar .undo-btn')
+    await page.click(`${UNDO_BAR} .undo-btn`)
     await page.waitForFunction(
       () => document.querySelector('.scene-pill')?.textContent?.includes('心情电台'),
       undefined,
