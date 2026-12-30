@@ -5,6 +5,7 @@ import { LIST_IDS } from '@any-listen/common/constants'
 
 import { getListMusics } from '@/modules/musicLibrary/actions'
 import { userListsAll } from '@/modules/musicLibrary/reactive.svelte'
+import { musicLibraryEvent } from '@/modules/musicLibrary/store/event'
 import { getDownloadedSongs, getPlayStatistics } from '@/shared/ipc/list'
 
 import { isSameSinger, isSameTitleNorm, normalizeSingerKey, normalizeTag, normalizeTitle } from './queueRules'
@@ -42,6 +43,53 @@ export const classifySong = (title: string, singer: string, exclusions: Exclusio
   }
   return titleHit ? 'rare' : 'none'
 }
+
+const buildExclusionEntries = (
+  downloaded: AnyListen.IPCList.DownloadedSong[],
+  loveSongs: AnyListen.Music.MusicInfo[]
+): ExclusionEntry[] => {
+  const exclusions: ExclusionEntry[] = []
+  for (const item of downloaded) {
+    exclusions.push({ title: normalizeTitle(item.name ?? '', item.singer), singer: item.singer ?? '' })
+  }
+  for (const song of loveSongs) {
+    exclusions.push({ title: normalizeTitle(song.name ?? '', song.singer), singer: song.singer ?? '' })
+  }
+  return exclusions
+}
+
+// 收藏/下载排除表快照：进电台/补货前强制刷新，收藏或下载后立刻生效（不受 15 分钟曲库缓存影响）
+let exclusionSnapshot: ExclusionEntry[] | null = null
+let exclusionSnapshotAt = 0
+let exclusionRefreshing: Promise<ExclusionEntry[]> | null = null
+export const refreshExclusions = (maxAgeMs = 0): Promise<ExclusionEntry[]> => {
+  if (exclusionRefreshing) return exclusionRefreshing
+  if (exclusionSnapshot && maxAgeMs > 0 && Date.now() - exclusionSnapshotAt < maxAgeMs) return Promise.resolve(exclusionSnapshot)
+  const task = (async (): Promise<ExclusionEntry[]> => {
+    try {
+      const [downloaded, loveSongs] = await Promise.all([getDownloadedSongs(), getListMusics(LIST_IDS.LOVE)])
+      exclusionSnapshot = buildExclusionEntries(downloaded, loveSongs)
+      exclusionSnapshotAt = Date.now()
+      if (radioDataCache) radioDataCache.data.exclusions = exclusionSnapshot
+    } catch {
+      // 取排除表失败时沿用上一次快照，避免误把已收藏/已下载的歌放进来
+    }
+    return exclusionSnapshot ?? radioDataCache?.data.exclusions ?? []
+  })()
+  exclusionRefreshing = task
+  void task.finally(() => {
+    if (exclusionRefreshing === task) exclusionRefreshing = null
+  })
+  return task
+}
+export const getLatestExclusions = (): ExclusionEntry[] =>
+  exclusionSnapshot ?? radioDataCache?.data.exclusions ?? []
+// 同一会话里收藏/取消收藏后立刻刷新排除表，避免刚收藏的歌继续被搜出来或从候选池补进队列
+musicLibraryEvent.on('listMusicChanged', (ids) => {
+  if (!ids.includes(LIST_IDS.LOVE)) return
+  exclusionSnapshotAt = 0
+  void refreshExclusions()
+})
 
 const getFolderTag = (filePath: string | undefined, rootPath: string) => {
   if (!filePath || !rootPath) return ''
@@ -94,13 +142,9 @@ const collectRadioData = async (): Promise<RadioData> => {
     getPlayStatistics().catch(() => null),
   ])
   console.log('[radio] collect timings', { tLists, tAll: Date.now() - tStart, roots: roots.length })
-  const exclusions: ExclusionEntry[] = []
-  for (const item of downloaded) {
-    exclusions.push({ title: normalizeTitle(item.name ?? '', item.singer), singer: item.singer ?? '' })
-  }
-  for (const song of loveSongs) {
-    exclusions.push({ title: normalizeTitle(song.name ?? '', song.singer), singer: song.singer ?? '' })
-  }
+  const exclusions = buildExclusionEntries(downloaded, loveSongs)
+  exclusionSnapshot = exclusions
+  exclusionSnapshotAt = Date.now()
   const songs: AnyListen.Music.MusicInfo[] = []
   const rareSongs: AnyListen.Music.MusicInfo[] = []
   const localKeys = new Set<string>()

@@ -73,6 +73,17 @@ async function main() {
     await page.waitForSelector('.radio-fab', { timeout: 30000 })
     await page.waitForTimeout(700)
     await page.addStyleTag({ content: '.download-toasts{display:none !important}' })
+    // 手机端打开会自动进入电台：等它出现并退出（最多等 40 秒，未出现则继续），保证后续按原流程手动开始
+    const deadline = Date.now() + 40000
+    while (Date.now() < deadline) {
+      if (await page.locator('.radio-page').count()) {
+        await page.click('.radio-page .exit-btn')
+        await page.waitForFunction(() => !document.querySelector('.radio-page'), undefined, { timeout: 10000 })
+        await page.waitForTimeout(400)
+        break
+      }
+      await sleep(300)
+    }
   }
   const waitIdle = async (timeout = 240000) => {
     await page.waitForFunction(() => !document.querySelector('.building-box'), undefined, { timeout })
@@ -292,12 +303,12 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector('.scene-pill') && !document.querySelector('.mood-pill'), undefined, {
       timeout: 10000,
     })
-    await waitIdle()
+    // 撤销条 8 秒自动消失：退出主题会触发个人电台重建，不能等重建完再点撤销
     await page.click(`${UNDO_BAR} .undo-btn`)
     await page.waitForFunction(
       () => document.querySelector('.scene-pill')?.textContent?.includes('心情电台'),
       undefined,
-      { timeout: 10000 }
+      { timeout: 15000 }
     )
     await waitIdle()
     assert(true, '撤销后重新进入 心情电台')

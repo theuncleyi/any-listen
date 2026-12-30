@@ -372,7 +372,8 @@ export const preflightPlayableBatch = async (
   pushPreflightCloud()
   return { accepted, consumed: Math.min(Math.max(consumed, 0), ordered.length) }
 }
-/** 快速预检（快速通道用）：小批并发开测，谁先通过谁先入批（不等慢的），凑够 want 首立即返回；整批最多等 4.5 秒 */
+/** 快速预检（快速通道用）：滑动窗口并发，谁先通过谁先入批（不等慢的），凑够 want 首立即返回；
+ *  缓存命中时瞬时返回，未命中时给足取链+探测窗口（最多 9 秒），尽量用验证过的歌开播，减少未验证兜底 */
 export const preflightFastBatch = async (
   ordered: AnyListen.Music.MusicInfo[],
   want: number,
@@ -380,42 +381,41 @@ export const preflightFastBatch = async (
 ): Promise<{ accepted: AnyListen.Music.MusicInfo[]; remaining: AnyListen.Music.MusicInfo[] }> => {
   const accepted: AnyListen.Music.MusicInfo[] = []
   const acceptedIds = new Set<string>()
-  const CHUNK = 4
-  // 总预算 5 秒：缓存没命中时不再一轮轮等满 2.5s×6 批（15s），超时先返回让上层走未验证兜底立即开播
-  const deadline = Date.now() + 5000
-  for (let i = 0; i < ordered.length && accepted.length < want; i += CHUNK) {
-    if (i > 0 && Date.now() > deadline) break
-    const chunk = ordered.slice(i, i + CHUNK)
-    await new Promise<void>((resolve) => {
-      let finished = false
-      const finish = () => {
-        if (finished) return
-        finished = true
-        resolve()
-      }
-      const timer = setTimeout(finish, 2500)
-      void Promise.all(
-        chunk.map(async (song) => {
-          const ok = await preflightMusicUrl(song)
-          if (finished || !ok) return
-          if (acceptedIds.has(song.id)) return
-          if (!trackerAllows(tracker, song, tracker.nextIdx)) return
-          acceptIntoTracker(tracker, song, tracker.nextIdx)
-          tracker.nextIdx++
-          accepted.push(song)
-          acceptedIds.add(song.id)
-          if (accepted.length >= want) {
-            clearTimeout(timer)
-            finish()
-          }
-        })
-      ).then(() => {
-        clearTimeout(timer)
-        finish()
-      })
+  // 拿到至少 1 首就够开播（剩下的交给后台补）
+  const target = Math.max(1, want)
+  const MAX_INFLIGHT = 4
+  const deadline = Date.now() + 9000
+  let nextStart = 0
+  const inFlight: Array<{ idx: number; promise: Promise<{ idx: number; ok: boolean }> }> = []
+  const pump = () => {
+    while (inFlight.length < MAX_INFLIGHT && nextStart < ordered.length && accepted.length < target) {
+      const idx = nextStart++
+      inFlight.push({ idx, promise: preflightMusicUrl(ordered[idx]!).then((ok) => ({ idx, ok })) })
+    }
+  }
+  pump()
+  while (inFlight.length && accepted.length < target) {
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) break
+    let raceTimer: ReturnType<typeof setTimeout> | null = null
+    const timeoutResult = new Promise<{ idx: number; ok: boolean }>((resolve) => {
+      raceTimer = setTimeout(() => resolve({ idx: -1, ok: false }), remainingMs)
     })
-    // 快速通道不贪多：拿到至少 1 首就够开播（剩下的交给后台补），不再等下一批
-    if (accepted.length >= 1) break
+    const { idx, ok } = await Promise.race([...inFlight.map((entry) => entry.promise), timeoutResult])
+    if (raceTimer != null) clearTimeout(raceTimer)
+    if (idx < 0) break
+    const pos = inFlight.findIndex((entry) => entry.idx === idx)
+    if (pos >= 0) inFlight.splice(pos, 1)
+    if (ok) {
+      const song = ordered[idx]!
+      if (!acceptedIds.has(song.id) && trackerAllows(tracker, song, tracker.nextIdx)) {
+        acceptIntoTracker(tracker, song, tracker.nextIdx)
+        tracker.nextIdx++
+        accepted.push(song)
+        acceptedIds.add(song.id)
+      }
+    }
+    pump()
   }
   pushPreflightCloud()
   const remaining = ordered.filter((song) => !acceptedIds.has(song.id))
@@ -436,6 +436,13 @@ export const warmPoolPreflight = async (songs: AnyListen.Music.MusicInfo[]): Pro
 export const isSongPreflightOk = (songId: string): boolean => {
   const entry = preflightCache[songId]
   return !!entry && entry.ok && Date.now() - entry.at < PREFLIGHT_CACHE_TTL
+}
+/** 播放时加载超时/出错被自动跳过：把这首歌的预检缓存标为不可播，避免继续从池子里反复排出坏歌 */
+export const markSongPreflightFailed = (songId?: string | null) => {
+  if (!songId) return
+  preflightCache[songId] = { ok: false, at: Date.now() }
+  savePreflightCache()
+  pushPreflightCloud()
 }
 /** 预检缓存条目是否仍在有效期内（无论通过与否，warmup 补检使用） */
 export const isSongPreflightCached = (songId: string): boolean => {

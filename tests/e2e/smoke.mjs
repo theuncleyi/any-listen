@@ -63,6 +63,17 @@ async function main() {
       await page.waitForTimeout(800)
       // 下载任务提示浮层可能挡住点击，测试期间隐藏
       await page.addStyleTag({ content: '.download-toasts{display:none !important}' })
+      // 手机端登录后会自动进入电台：等它出现并退出（最多等 40 秒，未出现则继续），冒烟按原流程进行
+      const deadline = Date.now() + 40000
+      while (Date.now() < deadline) {
+        if (await page.locator('.radio-page').count()) {
+          await page.click('.radio-page .exit-btn')
+          await page.waitForFunction(() => !document.querySelector('.radio-page'), undefined, { timeout: 10000 })
+          await page.waitForTimeout(400)
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 300))
+      }
     })
 
     await test('侧边栏：手机收藏无数字徽标，分类/列表分组正确', async () => {

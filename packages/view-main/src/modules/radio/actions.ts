@@ -31,7 +31,7 @@ import {
   pickRandom,
   weightShuffleOrder,
 } from './queueRules'
-import { collectRadioDataCached } from './radioData'
+import { classifySong, collectRadioDataCached, refreshExclusions, type ExclusionEntry } from './radioData'
 import { getActiveHeartbeatClues, radioRuntime, syncHeartbeatState } from './runtime'
 import { mmrOrder } from './similarity'
 import {
@@ -352,17 +352,28 @@ export const warmupRadio = async () => {
       })()
       if (cachedPool.length >= 6 && cachedOk >= 6 && poolAgeMs < 20 * 60 * 1000) {
         // 池子新鲜且已有足够可播缓存：不重建（重建会把已预检好的歌全换成没预检的新歌，
-        // 快速通道随即失效），只给还没预检过的池内歌曲补齐预检
-        if (cachedPool.length !== rawPoolCount) {
-          // 探活过滤把不可播平台的歌剔掉了：把干净的池写回去（本地+云端）
-          saveCandidatePool(cachedPool)
+        // 快速通道随即失效），只剔掉最新收藏/下载排除的歌并给没预检过的池内歌曲补齐预检
+        const exclusions = await refreshExclusions().catch((): ExclusionEntry[] => [])
+        const cleanPool = exclusions.length
+          ? cachedPool.filter((song) => {
+              const title = normalizeTitle(song.name ?? '', song.singer)
+              return classifySong(title, song.singer ?? '', exclusions) === 'none'
+            })
+          : cachedPool
+        if (cleanPool.length >= 6) {
+          if (cleanPool.length !== rawPoolCount) {
+            // 探活过滤把不可播平台的歌剔掉了 / 最新收藏下载的歌被剔除：把干净的池写回去（本地+云端）
+            saveCandidatePool(cleanPool)
+          }
+          const missing = cleanPool.filter((song) => !isSongPreflightCached(song.id))
+          if (missing.length) await warmPoolPreflight(missing.slice(0, 12))
+          console.log('[radio] warmup kept pool', cleanPool.length, 'ok', cachedOk)
+          return
         }
-        const missing = cachedPool.filter((song) => !isSongPreflightCached(song.id))
-        if (missing.length) await warmPoolPreflight(missing.slice(0, 12))
-        console.log('[radio] warmup kept pool', cachedPool.length, 'ok', cachedOk)
-        return
       }
       const data = await collectRadioDataCached()
+      const exclusions = await refreshExclusions().catch((): ExclusionEntry[] => [])
+      if (exclusions.length) data.exclusions = exclusions
       if (radioState.active || radioState.building) return
       const queries = await buildSearchQueries(data, null)
       const results = await searchOnlineSongs(queries)

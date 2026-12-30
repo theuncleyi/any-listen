@@ -16,6 +16,7 @@ import { loadCandidatePool, loadLocalCandidatePool, saveCandidatePool } from './
 import { getAdaptiveMmrLambda, getSongStyle, isRecentlyPlayed, setHeartbeatLearningContext, setSongStyle, syncFeedbackWithCloud } from './feedback'
 import { ensureRadioSourceProbe, getPlatformHealth, getSongPlatform, isPlatformAccepted } from './platformHealth'
 import {
+  isSongPreflightCached,
   isSongPreflightOk,
   loadPreflightCloud,
   preflightFastBatch,
@@ -38,7 +39,16 @@ import {
   trackerAllowsLoose,
   weightShuffleOrder,
 } from './queueRules'
-import { classifySong, collectRadioDataCached, EMPTY_RADIO_DATA, getCachedRadioData, type RadioData } from './radioData'
+import {
+  classifySong,
+  collectRadioDataCached,
+  EMPTY_RADIO_DATA,
+  getCachedRadioData,
+  getLatestExclusions,
+  refreshExclusions,
+  type ExclusionEntry,
+  type RadioData,
+} from './radioData'
 import { getActiveHeartbeatClues, getPlayMethod, heartbeatContextKey, radioRuntime, rememberQuerySinger, sessionOnlineSingers, themeIdOf } from './runtime'
 import { mmrOrder } from './similarity'
 import { MIN_RADIO_INTERVAL_SECONDS, parseIntervalSeconds, searchOnlineSongs, type RadioQueryResult } from './songSearch'
@@ -312,6 +322,8 @@ export const appendExplorationSongs = async (
 export const refreshCandidatePoolInBackground = async (data: RadioData): Promise<void> => {
   try {
     if (radioState.heartbeat || radioRuntime.themeKind) return
+    const exclusions = await refreshExclusions().catch((): ExclusionEntry[] => [])
+    if (exclusions.length) data.exclusions = exclusions
     const queries = await buildSearchQueries(data, null)
     const queryResults = await searchOnlineSongs(queries)
     const streams = collectStreamPools(queryResults, data, null)
@@ -336,7 +348,7 @@ export const refreshCandidatePoolInBackground = async (data: RadioData): Promise
 export const refreshRadioDataAfterPlayback = async (): Promise<void> => {
   try {
     if (!radioState.active) return
-    await Promise.all([loadSoftSignals(true), collectRadioDataCached()])
+    await Promise.all([loadSoftSignals(true), collectRadioDataCached(), refreshExclusions()])
     if (!radioState.active) return
     const fullData = await collectRadioDataCached()
     void refreshCandidatePoolInBackground(fullData)
@@ -351,12 +363,15 @@ export const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[
   const reasons = radioState.reasons
   const keyOf = (song: AnyListen.Music.MusicInfo) =>
     `${normalizeTitle(song.name ?? '', song.singer)}::${normalizeSingerKey(song.singer ?? '')}`
-  // 预检云缓存先到先用（最多等 250ms，不等满）
-  await Promise.race([
-    loadPreflightCloud().catch(() => {}),
-    new Promise<void>((resolve) => {
-      setTimeout(resolve, 250)
-    }),
+  // 预检云缓存先到先用（最多等 250ms，不等满）；收藏/下载排除表强制取最新，收藏或下载后立刻生效
+  const [, exclusions] = await Promise.all([
+    Promise.race([
+      loadPreflightCloud().catch(() => {}),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 250)
+      }),
+    ]),
+    refreshExclusions().catch((): ExclusionEntry[] => []),
   ])
   // 超快通道（非心动、非主题电台）：本地候选池足够 → 不等曲库/探源/搜索，直接用池子并发预检出一批可播的歌（秒开），
   // 曲库数据、探源、反馈上云、搜索全部放后台补齐。曲风/场景/心情电台必须限定主题，不能复用混合风格的候选池
@@ -370,18 +385,16 @@ export const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[
       const seen = new Set<string>()
       const poolSongs: AnyListen.Music.MusicInfo[] = []
       const cachedData = getCachedRadioData()
-      const fastData = cachedData ?? EMPTY_RADIO_DATA
+      const fastData = cachedData ?? { ...EMPTY_RADIO_DATA, exclusions }
       const hasFastData = !!cachedData
       for (const song of localPool) {
         const key = keyOf(song)
         if (seen.has(key)) continue
         if (isSingerTempMuted(song.singer)) continue
-        if (hasFastData) {
-          // 候选池是之前预生成的，可能滞后：重新核对已收藏/已下载/本地曲库排除表
-          const title = normalizeTitle(song.name ?? '', song.singer)
-          if (fastData.localKeys.has(`${title}::${normalizeSingerKey(song.singer ?? '')}`)) continue
-          if (classifySong(title, song.singer ?? '', fastData.exclusions) !== 'none') continue
-        }
+        const title = normalizeTitle(song.name ?? '', song.singer)
+        // 候选池是之前预生成的，可能滞后：每次都用最新排除表核对已收藏/已下载（不依赖曲库缓存是否就绪）
+        if (classifySong(title, song.singer ?? '', exclusions) !== 'none') continue
+        if (hasFastData && fastData.localKeys.has(`${title}::${normalizeSingerKey(song.singer ?? '')}`)) continue
         seen.add(key)
         poolSongs.push(song)
         if (poolSongs.length >= 32) break
@@ -427,6 +440,7 @@ export const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[
           const fb: AnyListen.Music.MusicInfo[] = []
           for (const song of fastOrder) {
             if (fb.length >= 2) break
+            if (isSongPreflightCached(song.id) && !isSongPreflightOk(song.id)) continue
             if (!trackerAllows(trackerFb, song, trackerFb.nextIdx)) continue
             acceptIntoTracker(trackerFb, song, trackerFb.nextIdx)
             trackerFb.nextIdx++
@@ -468,6 +482,8 @@ export const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[
     syncTask,
     preflightCloudTask,
   ])
+  // 曲库缓存可能还没到刷新时间：用刚取的排除表覆盖，保证收藏/下载与队列判定一致
+  if (exclusions.length) data.exclusions = exclusions
   const t1 = Date.now()
   const queries = await buildSearchQueries(data, clues)
   console.log('[radio] queries', { queries: queries.map((q) => q.text).join(' | '), tPrep: t1 - t0, tQueries: Date.now() - t1 })
@@ -535,7 +551,13 @@ export const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[
     const pooled = await loadCandidatePool(24).catch(() => [] as AnyListen.Music.MusicInfo[])
     if (pooled.length) {
       const seenKeys = new Set(interleaved.map(keyOf))
-      const fresh = pooled.filter((song) => !seenKeys.has(keyOf(song)))
+      const fresh = pooled.filter((song) => {
+        if (seenKeys.has(keyOf(song))) return false
+        const title = normalizeTitle(song.name ?? '', song.singer)
+        if (data.localKeys.has(`${title}::${normalizeSingerKey(song.singer ?? '')}`)) return false
+        if (classifySong(title, song.singer ?? '', data.exclusions) !== 'none') return false
+        return true
+      })
       if (fresh.length) {
         const poolStreams = new Map<string, AnyListen.Music.MusicInfo[]>()
         for (const song of fresh) {
@@ -581,6 +603,7 @@ export const buildRadioQueue = async (heartbeatClues: AnyListen.Music.MusicInfo[
     const trackerFb = createQueueTracker()
     for (const song of preflightOrder) {
       if (batch.length >= INITIAL_PREFLIGHT) break
+      if (isSongPreflightCached(song.id) && !isSongPreflightOk(song.id)) continue
       if (!trackerAllows(trackerFb, song, trackerFb.nextIdx)) continue
       acceptIntoTracker(trackerFb, song, trackerFb.nextIdx)
       trackerFb.nextIdx++
@@ -617,7 +640,12 @@ export const appendRadioSongs = async (
   let added = 0
   await withRadioAppendLock(async () => {
     if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
-    const fresh = songs.filter((song) => !radioAppendPendingIds.has(song.id) && !isSingerTempMuted(song.singer))
+    const latestExclusions = await refreshExclusions(5000).catch(() => getLatestExclusions())
+    const fresh = songs.filter((song) => {
+      if (radioAppendPendingIds.has(song.id) || isSingerTempMuted(song.singer)) return false
+      const title = normalizeTitle(song.name ?? '', song.singer)
+      return classifySong(title, song.singer ?? '', latestExclusions) === 'none'
+    })
     if (!fresh.length) return
     const finalBatch = filterAppendable(fresh)
     if (!finalBatch.length) return
@@ -834,14 +862,25 @@ export const replenishRadioQueue = async (listId: string) => {
   setRadioBuffering(true)
   let appended = 0
   try {
-    await Promise.all([loadSoftSignals(true), collectRadioDataCached(), ensureRadioSourceProbe()])
+    const [, , , exclusions] = await Promise.all([
+      loadSoftSignals(true),
+      collectRadioDataCached(),
+      ensureRadioSourceProbe(),
+      refreshExclusions().catch((): ExclusionEntry[] => []),
+    ])
     const data = await collectRadioDataCached()
+    if (exclusions.length) data.exclusions = exclusions
     if (!radioState.active || String(playerState.playInfo.listId ?? '') !== listId) return
     // 缓冲优先：候选池里已预检可播的歌立即入队（秒补），不够再走搜索（主题电台不用混合风格池）
     if (!radioRuntime.heartbeatMode && !radioRuntime.themeKind) {
       const poolCandidates = await loadCandidatePool(48).catch(() => [] as AnyListen.Music.MusicInfo[])
       if (poolCandidates.length) {
-        const ready = poolCandidates.filter((song) => isSongPreflightOk(song.id))
+        const ready = poolCandidates.filter((song) => {
+          const title = normalizeTitle(song.name ?? '', song.singer)
+          if (data.localKeys.has(`${title}::${normalizeSingerKey(song.singer ?? '')}`)) return false
+          if (classifySong(title, song.singer ?? '', data.exclusions) !== 'none') return false
+          return isSongPreflightOk(song.id)
+        })
         if (ready.length) {
           const poolReasons: Record<string, RadioReason> = {}
           for (const song of ready) poolReasons[song.id] = { kind: 'fallback' }

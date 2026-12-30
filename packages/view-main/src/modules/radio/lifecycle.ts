@@ -80,13 +80,19 @@ export const startRadio = async (
   radioState.lastDislike = null
   radioState.skipPrompt = null
   let ok = false
+  // 并发/被取代保护：build 期间用户可能已经退出或又发起了新的 startRadio，
+  // 旧调用结束时不能回滚新会话的状态，也不能提前把 building 清掉
+  let myBuildSeq = -1
   try {
-    ok = await playRadioQueue()
+    const task = playRadioQueue()
+    myBuildSeq = radioRuntime.radioBuildSeq
+    ok = await task
   } catch (err) {
     console.warn('[radio] build queue failed', err)
   } finally {
-    radioState.building = false
+    if (radioRuntime.radioBuildSeq === myBuildSeq) radioState.building = false
   }
+  if (radioRuntime.radioBuildSeq !== myBuildSeq) return
   if (!ok) {
     clearAudioPriming()
     // 失败时恢复上一状态（比如电台本来在播，只是切换心动模式失败，不应把电台整个掐掉）

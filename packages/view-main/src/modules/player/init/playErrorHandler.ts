@@ -5,6 +5,7 @@ import { i18n } from '@/plugins/i18n'
 import { createUnsubscriptionSet } from '@/shared'
 
 import { getReadyState } from '@/plugins/player'
+import { markSongPreflightFailed } from '@/modules/radio/preflight'
 import { getSongPlatform, recordPlatformResult } from '@/modules/radio/platformHealth'
 
 import { onPlayerCreated } from '../shared'
@@ -40,6 +41,7 @@ const startLoadingTimeout = () => {
     if (prevTimeoutId == playerState.musicInfo.id) {
       prevTimeoutId = null
       recordPlatformResult(getSongPlatform(playerState.playMusicInfo?.musicInfo), false, true)
+      markSongPreflightFailed(playerState.musicInfo.id ?? undefined)
       void skipNext(true)
     } else {
       prevTimeoutId = playerState.musicInfo.id
@@ -114,6 +116,7 @@ const handleError = (errCode?: number) => {
 
   if (settingState.setting['player.autoSkipOnError']) {
     recordPlatformResult(getSongPlatform(playerState.playMusicInfo?.musicInfo), false, true)
+    markSongPreflightFailed(playerState.playMusicInfo?.musicInfo.id ?? playerState.musicInfo.id ?? undefined)
     if (document.hidden) {
       console.warn('error skip to next')
       void skipNext(true)

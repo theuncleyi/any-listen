@@ -8,6 +8,7 @@ import {
   prefetchUpcomingRadioAudio,
   resetRadioRuntimeHeartbeat,
   showRadioFeedbackHint,
+  startRadio,
   warmupRadio,
 } from './actions'
 import { recordRadioBanditOutcome } from './bandit'
@@ -103,4 +104,20 @@ export const initRadio = () => {
   })
   // 放在后面注册：先让上面的监听更新 active 状态，再让会话信号记录逻辑判断
   initSessionSignals()
+  // 手机端打开 App 默认自动进入电台（桌面端不触发；每次启动/登录后只尝试一次）
+  playerEvent.on('inited', (inited) => {
+    if (!inited || radioState.active) return
+    let isMobile = false
+    try {
+      isMobile =
+        /iPhone|iPod|Android/i.test(navigator.userAgent) ||
+        (window.matchMedia('(max-width: 900px)').matches && navigator.maxTouchPoints > 0)
+    } catch {}
+    if (!isMobile) return
+    window.setTimeout(() => {
+      if (radioState.active || !playerState.inited) return
+      console.log('[radio] auto enter on mobile open')
+      void startRadio()
+    }, 400)
+  })
 }
